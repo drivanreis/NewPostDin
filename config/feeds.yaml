@@ -1,0 +1,15 @@
+feeds:
+  - name: "Krebs on Security"
+    url: "https://krebsonsecurity.com/feed/"
+    category: "seginfo"
+    enabled: true
+
+  - name: "The Hacker News"
+    url: "https://feeds.feedburner.com/TheHackersNews"
+    category: "seginfo"
+    enabled: true
+
+  - name: "Schneier on Security"
+    url: "https://www.schneier.com/feed/atom/"
+    category: "seginfo"
+    enabled: true

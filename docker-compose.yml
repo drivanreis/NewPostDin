@@ -1,0 +1,16 @@
+services:
+  newpostdin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: newpostdin
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - LINKEDIN_DOMINIOS_BLOQUEADOS=${LINKEDIN_DOMINIOS_BLOQUEADOS:-}
+    volumes:
+      - ./config:/app/config:ro
+      - ./skills:/app/skills:ro
+      - ./data:/app/data
+      - ./output:/app/output
+    restart: "no"

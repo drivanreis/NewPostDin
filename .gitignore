@@ -1,0 +1,54 @@
+# ==========================================
+# Segredos e Variáveis de Ambiente (CRÍTICO)
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ==========================================
+# Dados da Aplicação NewPostDin
+# ==========================================
+# Banco SQLite de histórico/deduplicação e logs
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Rascunhos de posts gerados localmente
+output/
+
+# ==========================================
+# Python e Ambientes Virtuais
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# ==========================================
+# Docker (overrides locais)
+# ==========================================
+docker-compose.override.yml
+
+# ==========================================
+# Editores e Sistemas Operacionais (Win/Linux)
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+desktop.ini
+.DS_Store
