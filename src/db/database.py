@@ -50,11 +50,28 @@ class Database:
                     status TEXT NOT NULL DEFAULT 'draft',
                     preflight_ok INTEGER NOT NULL DEFAULT 0,
                     output_path TEXT NOT NULL DEFAULT '',
+                    telegram_message_id INTEGER,
+                    telegram_chat_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     FOREIGN KEY (article_id) REFERENCES articles(id)
                 );
+
+                CREATE TABLE IF NOT EXISTS app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(posts)").fetchall()
+            }
+            if "telegram_message_id" not in cols:
+                conn.execute("ALTER TABLE posts ADD COLUMN telegram_message_id INTEGER")
+            if "telegram_chat_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE posts ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT ''"
+                )
 
     @staticmethod
     def _hash_url(url: str) -> str:
@@ -117,3 +134,368 @@ class Database:
                 (article_id, titulo, gancho, corpo, status, 1 if preflight_ok else 0, output_path),
             )
             return int(cur.lastrowid)
+
+    @staticmethod
+    def _find_post_by_filename(conn: sqlite3.Connection, filename: str) -> sqlite3.Row | None:
+        target_name = Path(filename).name
+        rows = conn.execute(
+            "SELECT id, article_id, status, output_path FROM posts WHERE output_path LIKE ? ORDER BY id DESC",
+            (f"%{target_name}",),
+        ).fetchall()
+        return next(
+            (r for r in rows if Path(r["output_path"]).name == target_name),
+            None,
+        )
+
+    def is_output_already_processed(self, filename: str) -> bool:
+        """Retorna True se o post ligado ao arquivo já foi publicado, rejeitado ou adiado."""
+        with self._connect() as conn:
+            match = self._find_post_by_filename(conn, filename)
+            if match is None:
+                return False
+            if match["status"] in ("published", "rejected", "deferred"):
+                return True
+            art = conn.execute(
+                "SELECT status FROM articles WHERE id = ?",
+                (int(match["article_id"]),),
+            ).fetchone()
+            return bool(art and art["status"] in ("published", "rejected"))
+
+    def get_state(self, key: str, default: str = "") -> str:
+        """Lê um valor persistido da tabela `app_state`."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_state WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_state(self, key: str, value: str) -> None:
+        """Grava ou atualiza um valor na tabela `app_state`."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO app_state (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def set_post_telegram_info(
+        self,
+        post_id: int,
+        message_id: int,
+        chat_id: str,
+        status: str = "awaiting_telegram",
+    ) -> None:
+        """Associa `message_id`/`chat_id` do Telegram ao post e atualiza seu status."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE posts
+                SET telegram_message_id = ?, telegram_chat_id = ?, status = ?
+                WHERE id = ?
+                """,
+                (int(message_id), str(chat_id), status, int(post_id)),
+            )
+
+    def get_post(self, post_id: int) -> dict[str, Any] | None:
+        """Retorna um post por ID com metadados do artigo de origem."""
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    p.*,
+                    a.url AS article_url,
+                    a.source AS article_source,
+                    a.title AS article_title
+                FROM posts p
+                LEFT JOIN articles a ON a.id = p.article_id
+                WHERE p.id = ?
+                """,
+                (int(post_id),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_post_by_filename(self, filename: str) -> dict[str, Any] | None:
+        """Busca o post mais recente associado ao nome de arquivo em `output/`."""
+        with self._connect() as conn:
+            match = self._find_post_by_filename(conn, filename)
+            if match is None:
+                return None
+            row = conn.execute(
+                "SELECT * FROM posts WHERE id = ?",
+                (int(match["id"]),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_post_fields(
+        self,
+        post_id: int,
+        titulo: str,
+        gancho: str,
+        corpo: str,
+        preflight_ok: bool,
+    ) -> None:
+        """Atualiza título, gancho, corpo e status de preflight de um post."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE posts
+                SET titulo = ?, gancho = ?, corpo = ?, preflight_ok = ?
+                WHERE id = ?
+                """,
+                (titulo, gancho, corpo, 1 if preflight_ok else 0, int(post_id)),
+            )
+
+    def update_post_status(
+        self,
+        post_id: int,
+        post_status: str,
+        article_status: str | None = None,
+    ) -> None:
+        """Atualiza status do post (e opcionalmente do artigo ligado) por `post_id`."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT article_id FROM posts WHERE id = ?",
+                (int(post_id),),
+            ).fetchone()
+            if row is None:
+                return
+            conn.execute(
+                "UPDATE posts SET status = ? WHERE id = ?",
+                (post_status, int(post_id)),
+            )
+            if article_status is not None:
+                conn.execute(
+                    "UPDATE articles SET status = ? WHERE id = ?",
+                    (article_status, int(row["article_id"])),
+                )
+
+    def list_deferred_posts(self) -> list[dict[str, Any]]:
+        """Lista todos os posts com status `deferred` (Decidir Depois)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    p.id,
+                    p.article_id,
+                    p.titulo,
+                    p.gancho,
+                    p.corpo,
+                    p.status,
+                    p.preflight_ok,
+                    p.output_path,
+                    p.telegram_message_id,
+                    p.telegram_chat_id,
+                    p.created_at,
+                    a.url AS article_url,
+                    a.source AS article_source
+                FROM posts p
+                LEFT JOIN articles a ON a.id = p.article_id
+                WHERE p.status = 'deferred'
+                ORDER BY p.id DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def sync_output_and_reconcile(
+        self,
+        output_dir: Path,
+        promote_legacy_to_deferred: bool = True,
+    ) -> dict[str, Any]:
+        """Reconcilia `posts` no SQLite com os arquivos `.md` existentes em `output/`."""
+        output_dir.mkdir(parents=True, exist_ok=True)
+        existing_files = {
+            p.name: p for p in output_dir.glob("*.md") if p.is_file()
+        }
+        removed_stale = 0
+        marked_missing = 0
+        promoted_deferred = 0
+        imported_orphans = 0
+        buttons_to_clear: list[tuple[str, int]] = []
+        known_filenames: set[str] = set()
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, article_id, status, output_path, telegram_chat_id, telegram_message_id FROM posts ORDER BY id DESC"
+            ).fetchall()
+            for row in rows:
+                out_name = Path(row["output_path"] or "").name
+                if out_name:
+                    known_filenames.add(out_name)
+                status = str(row["status"])
+                msg_id = row["telegram_message_id"]
+                chat_id = str(row["telegram_chat_id"] or "").strip()
+                file_path = existing_files.get(out_name) if out_name else None
+
+                if status in ("published", "rejected"):
+                    if file_path is not None and file_path.is_file():
+                        file_path.unlink(missing_ok=True)
+                        removed_stale += 1
+                    if msg_id and chat_id:
+                        buttons_to_clear.append((chat_id, int(msg_id)))
+                        conn.execute(
+                            "UPDATE posts SET telegram_message_id = NULL WHERE id = ?",
+                            (int(row["id"]),),
+                        )
+                    continue
+
+                if status in ("awaiting_telegram", "deferred", "ready", "needs_review"):
+                    if file_path is None:
+                        conn.execute(
+                            "UPDATE posts SET status = 'rejected' WHERE id = ?",
+                            (int(row["id"]),),
+                        )
+                        marked_missing += 1
+                        if msg_id and chat_id:
+                            buttons_to_clear.append((chat_id, int(msg_id)))
+                            conn.execute(
+                                "UPDATE posts SET telegram_message_id = NULL WHERE id = ?",
+                                (int(row["id"]),),
+                            )
+                    elif promote_legacy_to_deferred and status in ("ready", "needs_review"):
+                        conn.execute(
+                            "UPDATE posts SET status = 'deferred' WHERE id = ?",
+                            (int(row["id"]),),
+                        )
+                        promoted_deferred += 1
+
+            if promote_legacy_to_deferred:
+                for fname, md_path in sorted(existing_files.items()):
+                    if fname in known_filenames:
+                        continue
+                    raw = md_path.read_text(encoding="utf-8")
+                    lines = raw.splitlines()
+                    titulo = (
+                        lines[0].lstrip("# ").strip()
+                        if lines and lines[0].startswith("#")
+                        else md_path.stem
+                    )
+                    body = raw.split("\n---\n", 1)[1].strip() if "\n---\n" in raw else raw.strip()
+                    parts = body.split("\n\n", 1)
+                    gancho = parts[0].strip() if parts else titulo
+                    corpo = parts[1].strip() if len(parts) > 1 else body
+                    synthetic_url = f"local-orphan://{fname}"
+                    url_hash = self._hash_url(synthetic_url)
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO articles (url, url_hash, title, source, summary, status)
+                        VALUES (?, ?, ?, 'output', '', 'processed')
+                        """,
+                        (synthetic_url, url_hash, titulo[:160]),
+                    )
+                    art_row = conn.execute(
+                        "SELECT id FROM articles WHERE url_hash = ?",
+                        (url_hash,),
+                    ).fetchone()
+                    if art_row:
+                        conn.execute(
+                            """
+                            INSERT INTO posts (article_id, titulo, gancho, corpo, status, preflight_ok, output_path)
+                            VALUES (?, ?, ?, ?, 'deferred', 1, ?)
+                            """,
+                            (int(art_row["id"]), titulo[:160], gancho, corpo, str(md_path)),
+                        )
+                        imported_orphans += 1
+
+        return {
+            "removed_stale_files": removed_stale,
+            "marked_missing": marked_missing,
+            "promoted_deferred": promoted_deferred,
+            "imported_orphans": imported_orphans,
+            "telegram_buttons_to_clear": buttons_to_clear,
+        }
+
+    def update_status_by_output_filename(
+        self,
+        filename: str,
+        article_status: str,
+        post_status: str | None = None,
+    ) -> int | None:
+        """Atualiza status do artigo (e opcionalmente do post) pelo nome do arquivo em output/."""
+        with self._connect() as conn:
+            match = self._find_post_by_filename(conn, filename)
+            if match is None:
+                return None
+
+            article_id = int(match["article_id"])
+            conn.execute(
+                "UPDATE articles SET status = ? WHERE id = ?",
+                (article_status, article_id),
+            )
+            if post_status is not None:
+                conn.execute(
+                    "UPDATE posts SET status = ? WHERE id = ?",
+                    (post_status, int(match["id"])),
+                )
+            return article_id
+
+    def get_stats(self) -> dict[str, int]:
+        """Retorna contagens agregadas de artigos e posts no SQLite."""
+        with self._connect() as conn:
+            article_rows = conn.execute(
+                "SELECT status, COUNT(*) AS total FROM articles GROUP BY status"
+            ).fetchall()
+            post_rows = conn.execute(
+                "SELECT status, COUNT(*) AS total FROM posts GROUP BY status"
+            ).fetchall()
+        art_counts = {str(r["status"]): int(r["total"]) for r in article_rows}
+        post_counts = {str(r["status"]): int(r["total"]) for r in post_rows}
+        return {
+            "articles_total": sum(art_counts.values()),
+            "articles_pending": art_counts.get("pending", 0),
+            "articles_processed": art_counts.get("processed", 0),
+            "articles_skipped": art_counts.get("skipped", 0),
+            "articles_error": art_counts.get("error", 0),
+            "articles_published": art_counts.get("published", 0),
+            "articles_rejected": art_counts.get("rejected", 0),
+            "posts_total": sum(post_counts.values()),
+            "posts_ready": post_counts.get("ready", 0),
+            "posts_needs_review": post_counts.get("needs_review", 0),
+            "posts_awaiting_telegram": post_counts.get("awaiting_telegram", 0),
+            "posts_deferred": post_counts.get("deferred", 0),
+            "posts_published": post_counts.get("published", 0),
+            "posts_rejected": post_counts.get("rejected", 0),
+        }
+
+    def list_posts(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Lista os posts mais recentes com metadados do artigo de origem."""
+        safe_limit = max(1, min(int(limit), 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    p.id,
+                    p.article_id,
+                    p.titulo,
+                    p.gancho,
+                    p.status,
+                    p.preflight_ok,
+                    p.output_path,
+                    p.created_at,
+                    a.url AS article_url,
+                    a.source AS article_source
+                FROM posts p
+                LEFT JOIN articles a ON a.id = p.article_id
+                ORDER BY p.id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_articles(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Lista os artigos ingeridos mais recentes."""
+        safe_limit = max(1, min(int(limit), 200))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, url, title, source, published_at, status, created_at
+                FROM articles
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]

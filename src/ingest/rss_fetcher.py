@@ -261,6 +261,8 @@ def fetch_feed_with_cache(
             title = (entry.get("title") or "").strip()
             if not link or not title:
                 continue
+            if urlparse(link).scheme.lower() not in ("http", "https"):
+                continue
             summary = _html_to_text(entry.get("summary") or entry.get("description") or "")[:1_000]
             published = (entry.get("published") or entry.get("updated") or "").strip()
             items.append(

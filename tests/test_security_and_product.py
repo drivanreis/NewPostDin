@@ -1,0 +1,498 @@
+"""Testes automatizados de seguranca, painel web, instaladores e pipeline NewPostDin."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src.agent.healthcheck import SecretMaskingFilter
+from src.ingest.filters import evaluate_article_filter
+from src.ingest.rss_fetcher import ExtractedArticle, is_blocked_host
+from src.pipeline import is_article_relevant, step_3_generate, step_4_validate
+from src.web.app import HOST, PORT, app
+from src.web.services import read_env_raw, sanitize_log_message
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+client = TestClient(app)
+
+
+def test_bind_estrito_loopback() -> None:
+    assert HOST == "127.0.0.1"
+    assert PORT == 8000
+
+
+def test_headers_seguranca_e_rotas_principais() -> None:
+    for path in ("/", "/static/styles.css", "/static/app.js", "/api/health", "/api/dashboard"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers.get("x-content-type-options") == "nosniff"
+        assert resp.headers.get("x-frame-options") == "DENY"
+        assert resp.headers.get("referrer-policy") == "no-referrer"
+        assert "script-src 'self'" in resp.headers.get("content-security-policy", "")
+
+
+def test_bloqueio_dns_rebinding_e_csrf_cross_origin() -> None:
+    bad_host = client.get("/api/health", headers={"Host": "evil.example:8000"})
+    assert bad_host.status_code == 403
+
+    bad_origin = client.post(
+        "/api/logs/clear",
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+
+    bad_fetch_site = client.post(
+        "/api/logs/clear",
+        headers={"Sec-Fetch-Site": "cross-site"},
+    )
+    assert bad_fetch_site.status_code == 403
+
+    bad_referer = client.post(
+        "/api/logs/clear",
+        headers={"Referer": "https://evil.example/attack.html"},
+    )
+    assert bad_referer.status_code == 403
+
+    bad_ctype = client.post(
+        "/api/pipeline/run",
+        content=b'{"dry_run": true}',
+        headers={"Content-Type": "text/plain"},
+    )
+    assert bad_ctype.status_code == 415
+
+
+def test_env_mascarado_e_logs_sanitizados() -> None:
+    resp = client.get("/api/env")
+    assert resp.status_code == 200
+    body = resp.text
+    raw_env = read_env_raw()
+    for key in ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN"):
+        val = (raw_env.get(key) or "").strip()
+        if len(val) > 10:
+            assert val not in body
+            sanitized = sanitize_log_message(f"URL https://api.telegram.org/bot{val}/getMe Bearer {val}")
+            assert val not in sanitized
+
+
+def test_validacao_tokens_telegram_e_linkedin() -> None:
+    tg = client.post("/api/test/telegram", json={"bot_token": "@evil.com/steal#", "chat_id": "123"})
+    assert tg.status_code == 200
+    assert tg.json()["ok"] is False
+    assert tg.json()["status_code"] == 400
+
+    disc = client.post("/api/telegram/discover-chat", json={"bot_token": "../../etc/passwd"})
+    assert disc.status_code == 200
+    assert disc.json()["ok"] is False
+    assert disc.json()["status_code"] == 400
+
+    li = client.post("/api/test/linkedin", json={"access_token": "tok\r\nX-Evil: 1"})
+    assert li.status_code == 200
+    assert li.json()["ok"] is False
+    assert li.json()["status_code"] == 400
+
+
+def test_anti_ssrf_e_path_traversal() -> None:
+    assert is_blocked_host("127.0.0.1", resolve_dns=False) is True
+    assert is_blocked_host("169.254.169.254", resolve_dns=False) is True
+
+    ssrf = client.post(
+        "/api/feeds",
+        json={"name": "SSRF", "url": "http://127.0.0.1/rss.xml", "category": "x", "enabled": True},
+    )
+    assert ssrf.status_code == 422
+
+    trav1 = client.get("/api/output/..%2F.env")
+    trav2 = client.get("/api/output/.env")
+    assert trav1.status_code in (404, 422)
+    assert trav2.status_code == 422
+
+
+def test_env_example_sincronizado_e_gitignore_protegido() -> None:
+    env_file = ROOT_DIR / ".env"
+    example_file = next(
+        (ROOT_DIR / name for name in (".env.example", "env.exemplo") if (ROOT_DIR / name).is_file()),
+        None,
+    )
+    gitignore_file = ROOT_DIR / ".gitignore"
+
+    assert example_file is not None
+    assert not (ROOT_DIR / "Exemplo-env.txt").exists()
+
+    def keys_only(path: Path) -> list[str]:
+        return [
+            line.split("=", 1)[0].strip()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#") and "=" in line
+        ]
+
+    if env_file.is_file():
+        assert keys_only(example_file) == keys_only(env_file)
+        raw_env = read_env_raw(env_file)
+        example_text = example_file.read_text(encoding="utf-8")
+        for key, val in raw_env.items():
+            if key != "GEMINI_MODEL" and len(val.strip()) >= 8:
+                assert val.strip() not in example_text
+
+    gi_lines = {line.strip() for line in gitignore_file.read_text(encoding="utf-8").splitlines()}
+    for required in (".env", "ENV-TRUE*", "*.rar", "data/", "*.db", "output/", ".venv/"):
+        assert required in gi_lines
+
+
+def test_instaladores_e_lancadores_existem_com_lf_no_sh() -> None:
+    for name in ("instalar.bat", "instalar.sh", "iniciar.bat", "iniciar.sh"):
+        p = ROOT_DIR / name
+        assert p.is_file()
+    for sh_name in ("instalar.sh", "iniciar.sh"):
+        raw = (ROOT_DIR / sh_name).read_bytes()
+        assert b"\r\n" not in raw
+        assert raw.startswith(b"#!/usr/bin/env bash\n")
+
+
+def test_pipeline_dry_run_e_filtros() -> None:
+    assert is_article_relevant("Zero-day CVE-2026-1000 in Linux firewall", "Patch released") is True
+    res = evaluate_article_filter(
+        "Linux firewall sponsored webinar",
+        "Conteudo tecnico",
+        whitelist=["linux"],
+        blacklist=["sponsored"],
+    )
+    assert res.approved is False
+
+    article = ExtractedArticle(
+        url="https://example.com/post",
+        final_url="https://example.com/post",
+        dominio="example.com",
+        titulo="Falha critica em firewall corporativo exige patch imediato",
+        descricao="Analise de impacto operacional e medidas de mitigacao.",
+        texto="Analise detalhada sobre mitigacao de falhas em firewall e segmentacao de rede.",
+    )
+    rascunho = step_3_generate(article, dry_run=True)
+    rascunho_final, _, preflight = step_4_validate(rascunho, dry_run=True, article_url=article.final_url)
+    assert rascunho_final.corpo
+    # Em dry-run ha [CONFIRMAR: ...] proposital que bloqueia publicacao automatica
+    assert preflight.liberado is False
+    assert os.path.basename(ROOT_DIR) == "NewPostDin"
+
+
+def test_secret_masking_filter_httpx_url() -> None:
+    import logging
+
+    flt = SecretMaskingFilter()
+    rec = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='HTTP Request: GET https://api.telegram.org/bot%s/getMe "HTTP/1.1 200 OK"',
+        args=("123456789:AAFakeSecretTokenXYZ",),
+        exc_info=None,
+    )
+    assert flt.filter(rec) is True
+    rendered = rec.getMessage()
+    assert "123456789:AAFakeSecretTokenXYZ" not in rendered
+    assert "HTTP/1.1 200 OK" in rendered
+    assert "123456...nXYZ" in rendered
+
+
+def test_layout_painel_limpo_e_5_abas() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Status das APIs" not in html
+    for tab_label in ("Painel", "Chaves (.env)", "Fontes e Filtros", "Decidir Depois", "Tom Editorial"):
+        assert tab_label in html
+
+
+def test_modo_simulacao_zero_efeitos_colaterais(tmp_path: Path, monkeypatch) -> None:
+    import src.pipeline as pipeline_mod
+    from src.ingest.rss_fetcher import FeedItem, FeedResult
+
+    feeds_yaml = tmp_path / "feeds.yaml"
+    feeds_yaml.write_text(
+        'feeds:\n  - name: "TestFeed"\n    url: "https://example.com/feed.xml"\n    category: "seginfo"\n    enabled: true\n',
+        encoding="utf-8",
+    )
+    fake_output = tmp_path / "output"
+    fake_output.mkdir()
+    fake_db_path = tmp_path / "test.db"
+
+    monkeypatch.setattr(pipeline_mod, "FEEDS_PATH", feeds_yaml)
+    monkeypatch.setattr(pipeline_mod, "OUTPUT_DIR", fake_output)
+    monkeypatch.setattr(
+        pipeline_mod,
+        "fetch_feed_with_cache",
+        lambda url, source_name="": FeedResult(
+            feed_url=url,
+            items=[
+                FeedItem(
+                    title="Critical Linux CVE-2026-9999 patched",
+                    url="https://example.com/linux-cve",
+                    summary="Security advisory explaining patch for Linux kernel.",
+                    source="TestFeed",
+                )
+            ],
+        ),
+    )
+
+    res = pipeline_mod.run_simulation_preview(feeds_path=feeds_yaml)
+    assert res["ok"] is True
+    assert res["mode"] == "simulation"
+    assert res["matched_items"] == 1
+    assert res["draft"] is not None
+    assert "Critical Linux" in res["draft"]["titulo"]
+    assert list(fake_output.iterdir()) == []
+    assert not fake_db_path.exists()
+
+
+def test_telegram_3_botoes_reconciliacao_e_offset(tmp_path: Path, monkeypatch) -> None:
+    import src.review.telegram_bot as tg_mod
+    from src.db.database import Database
+
+    db = Database(tmp_path / "tg.db")
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+
+    def _create_post(slug: str) -> tuple[int, Path]:
+        art_url = f"https://example.com/{slug}"
+        db.upsert_article(art_url, f"Titulo {slug}", source="RSS")
+        art = db.get_next_pending_article()
+        assert art is not None
+        md = out_dir / f"20261205-{slug}.md"
+        md.write_text(f"# Titulo {slug}\n\n- **Preflight:** LIBERADO\n\n---\n\nTexto valido para {slug}.", encoding="utf-8")
+        pid = db.save_post(art["id"], f"Titulo {slug}", f"Gancho {slug}", f"Corpo longo o suficiente para {slug} passar validacao.", "awaiting_telegram", True, str(md))
+        db.mark_article_status(art["id"], "processed")
+        return pid, md
+
+    pid_approve, md_approve = _create_post("aprovar")
+    pid_defer, md_defer = _create_post("adiar")
+    pid_reject, md_reject = _create_post("reprovar")
+
+    calls: list[tuple[str, dict]] = []
+
+    def fake_tg_call(client, token, method, payload, timeout_s=15.0):
+        calls.append((method, payload))
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(tg_mod, "_tg_call", fake_tg_call)
+    monkeypatch.setattr(tg_mod, "publish_post", lambda body: "urn:li:share:999")
+
+    # 1) Clique em Aprovar
+    tg_mod._handle_callback(
+        None,
+        "123456:fake",
+        "8030083340",
+        {
+            "id": "cb1",
+            "data": f"approve:{tg_mod.short_file_id(md_approve.name)}",
+            "message": {"message_id": 101, "chat": {"id": "8030083340"}},
+        },
+        out_dir,
+        db,
+        set(),
+    )
+    assert not md_approve.exists()
+    assert db.get_post(pid_approve)["status"] == "published"
+
+    # 2) Clique em Decidir depois (mantem .md intacto!)
+    tg_mod._handle_callback(
+        None,
+        "123456:fake",
+        "8030083340",
+        {
+            "id": "cb2",
+            "data": f"defer:{tg_mod.short_file_id(md_defer.name)}",
+            "message": {"message_id": 102, "chat": {"id": "8030083340"}},
+        },
+        out_dir,
+        db,
+        set(),
+    )
+    assert md_defer.exists()
+    assert db.get_post(pid_defer)["status"] == "deferred"
+
+    # 3) Clique em Reprovar
+    tg_mod._handle_callback(
+        None,
+        "123456:fake",
+        "8030083340",
+        {
+            "id": "cb3",
+            "data": f"reject:{tg_mod.short_file_id(md_reject.name)}",
+            "message": {"message_id": 103, "chat": {"id": "8030083340"}},
+        },
+        out_dir,
+        db,
+        set(),
+    )
+    assert not md_reject.exists()
+    assert db.get_post(pid_reject)["status"] == "rejected"
+
+    # 4) Clique repetido em mensagem antiga/ja processada -> avisa e remove botoes
+    calls.clear()
+    tg_mod._handle_callback(
+        None,
+        "123456:fake",
+        "8030083340",
+        {
+            "id": "cb_old",
+            "data": f"approve:{tg_mod.short_file_id(md_approve.name)}",
+            "message": {"message_id": 101, "chat": {"id": "8030083340"}},
+        },
+        out_dir,
+        db,
+        set(),
+    )
+    methods = [m for m, _ in calls]
+    assert "answerCallbackQuery" in methods
+    assert "editMessageReplyMarkup" in methods
+
+    # 5) Reconciliacao importa arquivo orfao em output/ e persiste offset
+    orphan = out_dir / "20261205-orfao.md"
+    orphan.write_text("# Orfao\n\n---\n\nConteudo de rascunho orfao para revisar depois.", encoding="utf-8")
+    summary = tg_mod.reconcile_telegram_messages(out_dir, db)
+    assert summary["imported_orphans"] == 1
+    assert len(db.list_deferred_posts()) == 2
+
+    monkeypatch.setattr(tg_mod, "_load_telegram_config", lambda: ("123456:fake", "8030083340"))
+    calls.clear()
+
+    def fake_get_updates(client, token, method, payload, timeout_s=15.0):
+        if method == "getUpdates":
+            return {
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 555,
+                        "callback_query": {
+                            "id": "cb_stale",
+                            "data": f"approve:{tg_mod.short_file_id('inexistente.md')}",
+                            "message": {"message_id": 77, "chat": {"id": "8030083340"}},
+                        },
+                    }
+                ],
+            }
+        return {"ok": True, "result": {}}
+
+    monkeypatch.setattr(tg_mod, "_tg_call", fake_get_updates)
+    processed = tg_mod.poll_telegram_updates_once(out_dir, db, timeout_s=0)
+    assert processed == 1
+    assert db.get_state("telegram_update_offset") == "556"
+
+
+def test_decidir_depois_crud_e_anti_traversal(tmp_path: Path, monkeypatch) -> None:
+    import src.web.services as svc
+    from src.db.database import Database
+
+    db = Database(tmp_path / "def.db")
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    md = out_dir / "20261205-post.md"
+    md.write_text("# Titulo Inicial\n\n---\n\nGancho inicial forte e direto.\n\nCorpo tecnico detalhado para testar edicao e publicacao.", encoding="utf-8")
+    db.upsert_article("https://example.com/a1", "Artigo 1", source="RSS")
+    art = db.get_next_pending_article()
+    pid = db.save_post(art["id"], "Titulo Inicial", "Gancho inicial forte e direto.", "Corpo tecnico detalhado para testar edicao e publicacao.", "deferred", True, str(md))
+
+    # Path traversal bloqueado
+    try:
+        svc._resolve_post_md_path("../../.env", output_dir=out_dir)
+        assert False, "Deveria bloquear path traversal"
+    except ValueError:
+        pass
+
+    # Edicao valida
+    updated = svc.update_deferred_item(
+        pid,
+        content="Novo gancho tecnico sem cliches.\n\nNovo corpo tecnico validado com mais de quarenta caracteres para preflight.",
+        titulo="Titulo Atualizado",
+        db=db,
+        output_dir=out_dir,
+    )
+    assert updated["titulo"] == "Titulo Atualizado"
+    assert "Novo gancho tecnico" in md.read_text(encoding="utf-8")
+
+    # Publicacao no LinkedIn mockada apaga .md e marca published
+    monkeypatch.setattr(svc, "publish_post", lambda body: "urn:li:share:12345")
+    pub = svc.publish_deferred_item(pid, db=db, output_dir=out_dir)
+    assert pub["ok"] is True
+    assert pub["linkedin_post_id"] == "urn:li:share:12345"
+    assert not md.exists()
+    assert db.get_post(pid)["status"] == "published"
+
+    # Rejeicao apaga .md e marca rejected
+    md2 = out_dir / "20261205-post2.md"
+    md2.write_text("# Outro\n\n---\n\nGancho suficiente aqui.\n\nCorpo suficientemente longo para teste de rejeicao.", encoding="utf-8")
+    pid2 = db.save_post(art["id"], "Outro", "Gancho suficiente aqui.", "Corpo suficientemente longo para teste de rejeicao.", "deferred", True, str(md2))
+    rej = svc.reject_deferred_item(pid2, db=db, output_dir=out_dir)
+    assert rej["ok"] is True
+    assert not md2.exists()
+    assert db.get_post(pid2)["status"] == "rejected"
+
+
+def test_descoberta_feeds_anti_ssrf(monkeypatch) -> None:
+    import src.web.services as svc
+    from src.web.services import _FeedSuggestionRaw, _validate_candidate_feed
+
+    # Bloqueia localhost, metadados AWS e esquema nao-HTTP
+    for evil_url in (
+        "http://127.0.0.1/feed.xml",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+        "http://intranet.internal/rss",
+    ):
+        cand = _FeedSuggestionRaw(name="Evil", url=evil_url, category="seginfo")
+        assert _validate_candidate_feed(cand, existing_urls=set()) is None
+
+    # Feed publico valido com XML real passa
+    sample_rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>SecFeed</title>
+      <item><title>CVE-2026-0001</title><link>https://example.org/1</link></item>
+    </channel></rss>"""
+
+    monkeypatch.setattr(svc, "is_blocked_host", lambda host, resolve_dns=True: False)
+    monkeypatch.setattr(
+        svc,
+        "_safe_get_bytes",
+        lambda url, accept="", timeout_s=6.0, max_bytes=524288: (url, "application/rss+xml", sample_rss),
+    )
+    ok_cand = _FeedSuggestionRaw(name="SecFeed", url="https://example.org/feed.xml", category="seginfo")
+    valid = _validate_candidate_feed(ok_cand, existing_urls=set())
+    assert valid is not None
+    assert valid["items_count"] == 1
+    assert valid["sample_title"] == "CVE-2026-0001"
+
+
+def test_http_endpoints_simulacao_deferred_e_lifespan(tmp_path: Path, monkeypatch) -> None:
+    import src.web.app as web_app
+    import src.web.services as svc
+
+    monkeypatch.setenv("NEWPOSTDIN_DISABLE_LISTENER", "1")
+    monkeypatch.setattr(web_app, "reconcile_telegram_messages", lambda *a, **kw: {"promoted_deferred": 0, "imported_orphans": 0, "removed_stale_files": 0, "telegram_buttons_cleared": 0})
+    monkeypatch.setattr(
+        svc,
+        "run_simulation_preview",
+        lambda: {
+            "ok": True,
+            "mode": "simulation",
+            "scanned_feeds": 1,
+            "scanned_items": 2,
+            "matched_items": 1,
+            "selected_article": {"title": "Teste", "url": "https://example.com", "source": "RSS", "dominio": "example.com"},
+            "filter": {"matched_whitelist": ["linux"]},
+            "draft": {"titulo": "Teste", "post_text": "Gancho\n\nCorpo"},
+            "message": "Preview ok",
+        },
+    )
+    monkeypatch.setattr(svc, "list_deferred_items", lambda: [])
+
+    with TestClient(app) as live_client:
+        sim = live_client.post("/api/pipeline/run", json={"mode": "simulation"})
+        assert sim.status_code == 200
+        assert sim.json()["mode"] == "simulation"
+        assert sim.json()["draft"]["titulo"] == "Teste"
+
+        deferred = live_client.get("/api/deferred")
+        assert deferred.status_code == 200
+        assert deferred.json() == {"items": []}
+
+        bad_discover = live_client.post("/api/feeds/discover", json={"theme": "x"})
+        assert bad_discover.status_code == 422

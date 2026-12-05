@@ -1,0 +1,1180 @@
+"use strict";
+
+const state = {
+  lastLogId: 0,
+  pollTimer: null,
+  envFields: [],
+  clearSecrets: new Set(),
+  feeds: [],
+  whitelist: [],
+  blacklist: [],
+  deferredItems: [],
+  simTimer: null,
+};
+
+function escapeHtml(raw) {
+  return String(raw ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function safeHttpUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ""));
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function showToast(message, kind = "ok") {
+  const area = document.getElementById("toast-area");
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  area.appendChild(el);
+  setTimeout(() => el.remove(), 4500);
+}
+
+async function apiJson(url, options = {}) {
+  const opts = {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  };
+  const resp = await fetch(url, opts);
+  let data = {};
+  try {
+    data = await resp.json();
+  } catch {
+    data = {};
+  }
+  if (!resp.ok) {
+    const detail = typeof data.detail === "string"
+      ? data.detail
+      : Array.isArray(data.detail)
+        ? data.detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+        : `HTTP ${resp.status}`;
+    throw new Error(detail);
+  }
+  return data;
+}
+
+/* ==================== NAVEGAÇÃO POR ABAS ==================== */
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      const active = b.dataset.tab === tab;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `tab-${tab}`);
+    });
+    if (tab === "decidir") {
+      loadDeferred();
+    }
+  });
+});
+
+/* ==================== ABA 1: PAINEL (2 MODOS + LOGS + HISTÓRICO) ==================== */
+function updatePipelineBanner(pipeline) {
+  const badge = document.getElementById("pipeline-status-badge");
+  const btnSim = document.getElementById("btn-run-sim");
+  const btnReal = document.getElementById("btn-run-real");
+  const banner = document.getElementById("pipeline-last-result");
+
+  const running = Boolean(pipeline.running);
+  btnSim.disabled = running;
+  btnReal.disabled = running;
+  btnReal.textContent = running ? "Executando..." : "Executar Modo Real";
+
+  const statusMap = {
+    idle: ["badge-neutral", "Ocioso"],
+    running: ["badge-warn", "Executando"],
+    success: ["badge-ok", "Concluído"],
+    error: ["badge-err", "Falhou"],
+  };
+  const [cls, label] = statusMap[pipeline.status] || statusMap.idle;
+  badge.className = `badge ${cls}`;
+  badge.textContent = label;
+
+  if (pipeline.last_message && pipeline.status !== "idle") {
+    banner.classList.remove("hidden", "ok", "err");
+    if (pipeline.status === "success") banner.classList.add("ok");
+    if (pipeline.status === "error") banner.classList.add("err");
+
+    banner.innerHTML = "";
+    const span = document.createElement("span");
+    span.textContent = pipeline.last_message;
+    banner.appendChild(span);
+
+    if (pipeline.last_output_file && pipeline.status === "success") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-xs btn-secondary";
+      btn.style.marginLeft = "10px";
+      btn.textContent = "Abrir rascunho";
+      btn.addEventListener("click", () => openOutputModal(pipeline.last_output_file));
+      banner.appendChild(btn);
+    }
+  }
+}
+
+function renderSimulationPreview(res) {
+  const card = document.getElementById("sim-preview-card");
+  const meta = document.getElementById("sim-preview-meta");
+  const body = document.getElementById("sim-preview-body");
+
+  card.classList.remove("hidden");
+  if (!res.draft) {
+    meta.textContent = `${res.scanned_feeds ?? 0} feed(s), ${res.scanned_items ?? 0} item(ns) — nenhum aprovado.`;
+    body.textContent = res.message || "Nenhum artigo aprovado.";
+    return;
+  }
+  const art = res.selected_article || {};
+  const matched = (res.filter?.matched_whitelist || []).join(", ") || "—";
+  meta.textContent = `Fonte: ${art.source || art.dominio || "RSS"} • Whitelist: ${matched} • ${res.matched_items}/${res.scanned_items} aprovado(s) • Sem escrita no SQLite/disco`;
+  body.textContent = `# ${res.draft.titulo}\n\n${res.draft.post_text}`;
+}
+
+function renderDashboardData(data) {
+  updatePipelineBanner(data.pipeline);
+
+  const s = data.stats || {};
+  document.getElementById("sqlite-stats-line").textContent =
+    `Artigos: ${s.articles_total ?? 0} (${s.articles_pending ?? 0} pendentes, ${s.articles_processed ?? 0} processados, ` +
+    `${s.articles_skipped ?? 0} pulados, ${s.articles_error ?? 0} erros) • Posts: ${s.posts_total ?? 0} ` +
+    `(${s.posts_awaiting_telegram ?? 0} no Telegram, ${s.posts_deferred ?? 0} decidir depois, ${s.posts_published ?? 0} publicados)`;
+
+  const defBadge = document.getElementById("badge-deferred-count");
+  const defCount = Number(s.posts_deferred ?? 0);
+  defBadge.textContent = String(defCount);
+  defBadge.classList.toggle("hidden", defCount === 0);
+
+  const tbodyPosts = document.getElementById("tbody-posts");
+  if (!data.posts || data.posts.length === 0) {
+    tbodyPosts.innerHTML = '<tr><td colspan="7" class="muted">Nenhum post registrado no SQLite ainda.</td></tr>';
+  } else {
+    tbodyPosts.innerHTML = data.posts
+      .map((p) => {
+        const fileName = (p.output_path || "").split(/[\\/]/).pop();
+        const canOpen = Boolean(fileName) && !["published", "rejected"].includes(p.status);
+        const preflightBadge = p.preflight_ok
+          ? '<span class="badge badge-ok">Liberado</span>'
+          : '<span class="badge badge-err">Bloqueado</span>';
+        const statusCls =
+          p.status === "published" ? "badge-ok"
+          : p.status === "rejected" ? "badge-err"
+          : ["awaiting_telegram", "deferred", "ready"].includes(p.status) ? "badge-warn"
+          : "badge-neutral";
+        return `<tr>
+          <td class="mono-meta">#${escapeHtml(p.id)}</td>
+          <td>${escapeHtml(p.titulo)}</td>
+          <td>${escapeHtml(p.article_source || "—")}</td>
+          <td><span class="badge ${statusCls}">${escapeHtml(p.status)}</span></td>
+          <td>${preflightBadge}</td>
+          <td class="mono-meta">${escapeHtml(p.created_at)}</td>
+          <td>${canOpen ? `<button class="btn btn-xs btn-ghost" data-view-post="${escapeHtml(fileName)}">Ver .md</button>` : "—"}</td>
+        </tr>`;
+      })
+      .join("");
+    tbodyPosts.querySelectorAll("[data-view-post]").forEach((btn) => {
+      btn.addEventListener("click", () => openOutputModal(btn.dataset.viewPost));
+    });
+  }
+
+  const tbodyArticles = document.getElementById("tbody-articles");
+  if (!data.articles || data.articles.length === 0) {
+    tbodyArticles.innerHTML = '<tr><td colspan="5" class="muted">Nenhum artigo ingerido no SQLite ainda.</td></tr>';
+  } else {
+    tbodyArticles.innerHTML = data.articles
+      .map((a) => {
+        const safeUrl = safeHttpUrl(a.url);
+        const titleCell = safeUrl
+          ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--text)">${escapeHtml(a.title)}</a>`
+          : escapeHtml(a.title);
+        return `<tr>
+        <td class="mono-meta">#${escapeHtml(a.id)}</td>
+        <td>${titleCell}</td>
+        <td>${escapeHtml(a.source || "—")}</td>
+        <td><span class="badge badge-neutral">${escapeHtml(a.status)}</span></td>
+        <td class="mono-meta">${escapeHtml(a.created_at)}</td>
+      </tr>`;
+      })
+      .join("");
+  }
+}
+
+async function loadDashboard() {
+  try {
+    const data = await apiJson("/api/dashboard");
+    renderDashboardData(data);
+    if (data.pipeline.running) startLogPolling();
+  } catch (err) {
+    showToast(`Erro ao carregar painel: ${err.message}`, "err");
+  }
+}
+
+function appendLogEntries(entries) {
+  if (!entries || entries.length === 0) return;
+  const box = document.getElementById("log-console");
+  const empty = box.querySelector(".log-empty");
+  if (empty) empty.remove();
+
+  for (const entry of entries) {
+    state.lastLogId = Math.max(state.lastLogId, entry.id);
+    const row = document.createElement("div");
+    row.className = "log-line";
+
+    const ts = document.createElement("span");
+    ts.className = "log-ts";
+    ts.textContent = `[${entry.timestamp}]`;
+
+    const lvl = document.createElement("span");
+    lvl.className = `log-lvl log-lvl-${entry.level}`;
+    lvl.textContent = entry.level;
+
+    const msg = document.createElement("span");
+    msg.textContent = entry.message;
+
+    row.append(ts, lvl, msg);
+    box.appendChild(row);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+async function pollLogsOnce() {
+  try {
+    const data = await apiJson(`/api/logs?since=${state.lastLogId}`);
+    appendLogEntries(data.entries);
+    updatePipelineBanner(data.pipeline);
+    if (!data.pipeline.running && state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      await loadDashboard();
+    }
+  } catch {
+    // Mantém polling silencioso até servidor responder
+  }
+}
+
+function startLogPolling() {
+  if (state.pollTimer) return;
+  state.pollTimer = setInterval(pollLogsOnce, 700);
+}
+
+document.getElementById("btn-run-sim").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-run-sim");
+  btn.disabled = true;
+  btn.textContent = "Simulando...";
+  try {
+    const res = await apiJson("/api/pipeline/run", {
+      method: "POST",
+      body: JSON.stringify({ mode: "simulation" }),
+    });
+    renderSimulationPreview(res);
+    if (res.pipeline) updatePipelineBanner(res.pipeline);
+    await pollLogsOnce();
+    showToast("Simulação concluída sem alterações em disco ou SQLite.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Executar Simulação";
+  }
+});
+
+document.getElementById("btn-run-real").addEventListener("click", async () => {
+  try {
+    const res = await apiJson("/api/pipeline/run", {
+      method: "POST",
+      body: JSON.stringify({ mode: "real" }),
+    });
+    updatePipelineBanner(res.pipeline);
+    startLogPolling();
+    showToast("Modo Real iniciado: gerando post e enviando ao Telegram.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+document.getElementById("btn-close-sim-preview").addEventListener("click", () => {
+  document.getElementById("sim-preview-card").classList.add("hidden");
+});
+
+document.getElementById("btn-refresh-dashboard").addEventListener("click", async () => {
+  await loadDashboard();
+  await pollLogsOnce();
+});
+
+document.getElementById("btn-clear-logs").addEventListener("click", async () => {
+  await apiJson("/api/logs/clear", { method: "POST" });
+  document.getElementById("log-console").innerHTML = '<div class="log-empty">Logs limpos.</div>';
+});
+
+document.querySelectorAll("[data-history-view]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const view = btn.dataset.historyView;
+    document.querySelectorAll("[data-history-view]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.historyView === view);
+    });
+    document.getElementById("history-posts-wrap").classList.toggle("hidden", view !== "posts");
+    document.getElementById("history-articles-wrap").classList.toggle("hidden", view !== "articles");
+  });
+});
+
+async function openOutputModal(filename) {
+  try {
+    const data = await apiJson(`/api/output/${encodeURIComponent(filename)}`);
+    document.getElementById("modal-title").textContent = data.filename;
+    document.getElementById("modal-body").textContent = data.content;
+    document.getElementById("post-modal").classList.remove("hidden");
+  } catch (err) {
+    showToast(`Arquivo não disponível em output/: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("btn-close-modal").addEventListener("click", () => {
+  document.getElementById("post-modal").classList.add("hidden");
+});
+document.getElementById("modal-backdrop").addEventListener("click", () => {
+  document.getElementById("post-modal").classList.add("hidden");
+});
+
+/* ==================== ABA 2: CHAVES (.env) E TESTES ==================== */
+function renderEnvForm(data) {
+  state.envFields = data.fields || [];
+  state.clearSecrets.clear();
+
+  const envBadge = document.getElementById("env-file-badge");
+  envBadge.className = data.env_exists ? "badge badge-ok" : "badge badge-warn";
+  envBadge.textContent = data.env_exists ? ".env ativo" : ".env será criado ao salvar";
+
+  const container = document.getElementById("env-fields-container");
+  container.innerHTML = "";
+
+  for (const field of state.envFields) {
+    const wrap = document.createElement("div");
+    wrap.className = "env-field";
+
+    const label = document.createElement("label");
+    label.setAttribute("for", `env-${field.key}`);
+    label.textContent = field.label + (field.required ? " *" : "");
+    wrap.appendChild(label);
+
+    const row = document.createElement("div");
+    row.className = "input-with-action";
+
+    if (field.type === "select") {
+      const sel = document.createElement("select");
+      sel.id = `env-${field.key}`;
+      const options = new Set(field.options || []);
+      if (field.value) options.add(field.value);
+      for (const optVal of options) {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (optVal === field.value) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      row.appendChild(sel);
+    } else {
+      const input = document.createElement("input");
+      input.id = `env-${field.key}`;
+      input.type = field.type === "secret" ? "password" : "text";
+      input.autocomplete = "off";
+      if (field.type === "secret") {
+        input.value = "";
+        input.placeholder = field.configured
+          ? `Salva (${field.masked_value}) — deixe vazio para manter`
+          : (field.placeholder || "");
+      } else {
+        input.value = field.value || "";
+        input.placeholder = field.placeholder || "";
+      }
+      row.appendChild(input);
+
+      if (field.type === "secret" && field.configured) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn btn-xs btn-ghost";
+        clearBtn.textContent = "Limpar";
+        clearBtn.addEventListener("click", () => {
+          if (state.clearSecrets.has(field.key)) {
+            state.clearSecrets.delete(field.key);
+            clearBtn.textContent = "Limpar";
+            input.placeholder = `Salva (${field.masked_value}) — deixe vazio para manter`;
+          } else {
+            state.clearSecrets.add(field.key);
+            input.value = "";
+            input.placeholder = "Será removida ao salvar";
+            clearBtn.textContent = "Desfazer";
+          }
+        });
+        row.appendChild(clearBtn);
+      }
+
+      if (field.key === "TELEGRAM_CHAT_ID") {
+        const discoverBtn = document.createElement("button");
+        discoverBtn.type = "button";
+        discoverBtn.id = "btn-discover-chat";
+        discoverBtn.className = "btn btn-sm btn-secondary";
+        discoverBtn.textContent = "Descobrir Chat ID";
+        discoverBtn.addEventListener("click", discoverTelegramChat);
+        row.appendChild(discoverBtn);
+      }
+    }
+
+    wrap.appendChild(row);
+
+    const help = document.createElement("div");
+    help.className = "field-help";
+    help.textContent = field.description + (field.type === "secret" && field.configured ? ` | Atual: ${field.masked_value}` : "");
+    wrap.appendChild(help);
+
+    container.appendChild(wrap);
+  }
+}
+
+async function loadEnv() {
+  try {
+    const data = await apiJson("/api/env");
+    renderEnvForm(data);
+  } catch (err) {
+    showToast(`Erro ao carregar .env: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("form-env").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btn-save-env");
+  btn.disabled = true;
+  try {
+    const values = {};
+    for (const field of state.envFields) {
+      const el = document.getElementById(`env-${field.key}`);
+      if (!el) continue;
+      values[field.key] = el.value;
+    }
+    const updated = await apiJson("/api/env", {
+      method: "POST",
+      body: JSON.stringify({
+        values,
+        clear_keys: Array.from(state.clearSecrets),
+      }),
+    });
+    renderEnvForm(updated);
+    await loadDashboard();
+    showToast("Chaves salvas com segurança no .env.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function discoverTelegramChat() {
+  const btn = document.getElementById("btn-discover-chat");
+  const box = document.getElementById("telegram-discover-box");
+  const tokenVal = (document.getElementById("env-TELEGRAM_BOT_TOKEN")?.value || "").trim();
+  btn.disabled = true;
+  btn.textContent = "Buscando...";
+  try {
+    const res = await apiJson("/api/telegram/discover-chat", {
+      method: "POST",
+      body: JSON.stringify({ bot_token: tokenVal || null }),
+    });
+    box.classList.remove("hidden");
+    box.innerHTML = "";
+
+    const msgEl = document.createElement("div");
+    msgEl.textContent = `${res.message}${res.latency_ms ? ` (${res.latency_ms} ms)` : ""}`;
+    box.appendChild(msgEl);
+
+    if (res.chats && res.chats.length > 0) {
+      const pills = document.createElement("div");
+      pills.className = "chat-pills";
+      for (const ch of res.chats) {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "btn btn-xs btn-secondary";
+        pill.textContent = `${ch.label} (${ch.type}: ${ch.id})`;
+        pill.addEventListener("click", () => {
+          document.getElementById("env-TELEGRAM_CHAT_ID").value = ch.id;
+          showToast(`Chat ID ${ch.id} selecionado. Clique em Salvar no .env.`, "ok");
+        });
+        pills.appendChild(pill);
+      }
+      box.appendChild(pills);
+      if (res.chats.length === 1) {
+        document.getElementById("env-TELEGRAM_CHAT_ID").value = res.chats[0].id;
+        showToast(`Chat ID ${res.chats[0].id} preenchido automaticamente!`, "ok");
+      }
+    }
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Descobrir Chat ID";
+  }
+}
+
+async function runSingleApiTest(service) {
+  const endpoints = {
+    gemini: "/api/test/gemini",
+    telegram: "/api/test/telegram",
+    linkedin: "/api/test/linkedin",
+  };
+  const payloads = {
+    gemini: () => ({
+      api_key: (document.getElementById("env-GEMINI_API_KEY")?.value || "").trim() || null,
+      model: (document.getElementById("env-GEMINI_MODEL")?.value || "").trim() || null,
+    }),
+    telegram: () => ({
+      bot_token: (document.getElementById("env-TELEGRAM_BOT_TOKEN")?.value || "").trim() || null,
+      chat_id: (document.getElementById("env-TELEGRAM_CHAT_ID")?.value || "").trim() || null,
+    }),
+    linkedin: () => ({
+      access_token: (document.getElementById("env-LINKEDIN_ACCESS_TOKEN")?.value || "").trim() || null,
+    }),
+  };
+
+  const resultBox = document.getElementById(`result-test-${service}`);
+  const testBtn = document.getElementById(`btn-test-${service}`);
+  if (testBtn) testBtn.disabled = true;
+  if (resultBox) resultBox.textContent = "Testando conexão...";
+
+  try {
+    const res = await apiJson(endpoints[service], {
+      method: "POST",
+      body: JSON.stringify(payloads[service]()),
+    });
+    const httpTag = res.status_code ? `HTTP ${res.status_code}` : "Sem HTTP";
+    const meta = `${httpTag} • ${res.latency_ms} ms`;
+
+    if (resultBox) {
+      resultBox.innerHTML = "";
+      const badge = document.createElement("span");
+      badge.className = `badge ${res.ok ? "badge-ok" : "badge-err"}`;
+      badge.textContent = `${res.message} (${meta})`;
+      const p = document.createElement("div");
+      p.style.marginTop = "6px";
+      p.textContent = res.details || "";
+      resultBox.append(badge, p);
+    }
+    await pollLogsOnce();
+    return res;
+  } catch (err) {
+    if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
+    return { ok: false };
+  } finally {
+    if (testBtn) testBtn.disabled = false;
+  }
+}
+
+document.getElementById("btn-test-gemini").addEventListener("click", () => runSingleApiTest("gemini"));
+document.getElementById("btn-test-telegram").addEventListener("click", () => runSingleApiTest("telegram"));
+document.getElementById("btn-test-linkedin").addEventListener("click", () => runSingleApiTest("linkedin"));
+
+/* ==================== ABA 3: FONTES RSS, DESCOBERTA IA E FILTROS ==================== */
+document.getElementById("btn-discover-feeds").addEventListener("click", async () => {
+  const input = document.getElementById("discover-theme");
+  const btn = document.getElementById("btn-discover-feeds");
+  const box = document.getElementById("discover-results");
+  const theme = input.value.trim();
+
+  if (theme.length < 2) {
+    showToast("Digite um tema ou nicho para pesquisar feeds.", "err");
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "Pesquisando e validando URLs...";
+  box.classList.remove("hidden");
+  box.innerHTML = '<div class="muted">Consultando Gemini e validando resposta XML/RSS real de cada link...</div>';
+
+  try {
+    const res = await apiJson("/api/feeds/discover", {
+      method: "POST",
+      body: JSON.stringify({ theme }),
+    });
+    box.innerHTML = "";
+
+    const msg = document.createElement("div");
+    msg.className = "muted";
+    msg.textContent = res.message || "";
+    box.appendChild(msg);
+
+    const suggestions = res.suggestions || [];
+    if (suggestions.length > 0) {
+      const checkboxes = [];
+      for (const item of suggestions) {
+        const row = document.createElement("label");
+        row.className = "discover-item";
+
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = true;
+        checkboxes.push({ chk, item });
+
+        const info = document.createElement("div");
+        info.className = "feed-info";
+        const strong = document.createElement("strong");
+        strong.textContent = `${item.name} (${item.category} • ${item.items_count} itens)`;
+        const urlEl = document.createElement("div");
+        urlEl.className = "feed-url";
+        urlEl.textContent = item.url;
+        const sample = document.createElement("div");
+        sample.className = "field-help";
+        sample.textContent = item.sample_title ? `Último título: ${item.sample_title}` : "";
+        info.append(strong, urlEl, sample);
+
+        row.append(chk, info);
+        box.appendChild(row);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "actions-row";
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-primary btn-sm";
+      addBtn.textContent = "Adicionar selecionados ao feeds.yaml";
+      addBtn.addEventListener("click", async () => {
+        const existingLower = new Set(state.feeds.map((f) => f.url.trim().toLowerCase()));
+        const toAdd = checkboxes
+          .filter((x) => x.chk.checked && !existingLower.has(x.item.url.trim().toLowerCase()))
+          .map((x) => ({
+            name: x.item.name,
+            url: x.item.url,
+            category: x.item.category || "geral",
+            enabled: true,
+          }));
+        if (!toAdd.length) {
+          showToast("Nenhum feed novo selecionado.", "err");
+          return;
+        }
+        await persistFeeds([...state.feeds, ...toAdd]);
+        box.classList.add("hidden");
+      });
+      actions.appendChild(addBtn);
+      box.appendChild(actions);
+    }
+    await pollLogsOnce();
+  } catch (err) {
+    box.innerHTML = "";
+    const errDiv = document.createElement("div");
+    errDiv.className = "muted";
+    errDiv.textContent = `Erro: ${err.message}`;
+    box.appendChild(errDiv);
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Pesquisar novas fontes com IA";
+  }
+});
+
+function renderFeeds() {
+  const wrap = document.getElementById("feeds-list");
+  if (!state.feeds.length) {
+    wrap.innerHTML = '<div class="muted">Nenhum feed configurado.</div>';
+    return;
+  }
+  wrap.innerHTML = "";
+  state.feeds.forEach((feed, idx) => {
+    const item = document.createElement("div");
+    item.className = "feed-item";
+
+    const info = document.createElement("div");
+    info.className = "feed-info";
+    const title = document.createElement("strong");
+    title.textContent = `${feed.name} [${feed.category}]`;
+    const url = document.createElement("div");
+    url.className = "feed-url";
+    url.textContent = feed.url;
+    info.append(title, url);
+
+    const controls = document.createElement("div");
+    controls.className = "actions-row";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = `badge ${feed.enabled ? "badge-ok" : "badge-neutral"}`;
+    toggleBtn.style.border = "none";
+    toggleBtn.style.cursor = "pointer";
+    toggleBtn.textContent = feed.enabled ? "Ativo" : "Pausado";
+    toggleBtn.addEventListener("click", async () => {
+      const updated = state.feeds.map((f, i) => (i === idx ? { ...f, enabled: !f.enabled } : f));
+      await persistFeeds(updated);
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-xs btn-ghost";
+    editBtn.textContent = "Editar";
+    editBtn.addEventListener("click", () => {
+      document.getElementById("feed-edit-index").value = String(idx);
+      document.getElementById("feed-name").value = feed.name;
+      document.getElementById("feed-url").value = feed.url;
+      document.getElementById("feed-category").value = feed.category;
+      document.getElementById("feed-enabled").checked = Boolean(feed.enabled);
+      document.getElementById("btn-submit-feed").textContent = "Atualizar feed";
+      document.getElementById("btn-cancel-feed-edit").classList.remove("hidden");
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-xs btn-danger";
+    delBtn.textContent = "Remover";
+    delBtn.addEventListener("click", async () => {
+      const updated = state.feeds.filter((_, i) => i !== idx);
+      await persistFeeds(updated);
+    });
+
+    controls.append(toggleBtn, editBtn, delBtn);
+    item.append(info, controls);
+    wrap.appendChild(item);
+  });
+}
+
+async function persistFeeds(feedsList) {
+  try {
+    const res = await apiJson("/api/feeds", {
+      method: "PUT",
+      body: JSON.stringify({ feeds: feedsList }),
+    });
+    state.feeds = res.feeds || [];
+    renderFeeds();
+    showToast("Feeds salvos em config/feeds.yaml.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+}
+
+function resetFeedForm() {
+  document.getElementById("feed-edit-index").value = "-1";
+  document.getElementById("feed-name").value = "";
+  document.getElementById("feed-url").value = "";
+  document.getElementById("feed-category").value = "seginfo";
+  document.getElementById("feed-enabled").checked = true;
+  document.getElementById("btn-submit-feed").textContent = "Adicionar feed";
+  document.getElementById("btn-cancel-feed-edit").classList.add("hidden");
+}
+
+document.getElementById("btn-cancel-feed-edit").addEventListener("click", resetFeedForm);
+
+document.getElementById("form-add-feed").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const idx = Number(document.getElementById("feed-edit-index").value);
+  const entry = {
+    name: document.getElementById("feed-name").value.trim(),
+    url: document.getElementById("feed-url").value.trim(),
+    category: document.getElementById("feed-category").value.trim() || "geral",
+    enabled: document.getElementById("feed-enabled").checked,
+  };
+  if (!entry.name || !entry.url) {
+    showToast("Preencha nome e URL do feed.", "err");
+    return;
+  }
+  const updated = idx >= 0
+    ? state.feeds.map((f, i) => (i === idx ? entry : f))
+    : [...state.feeds, entry];
+  await persistFeeds(updated);
+  resetFeedForm();
+});
+
+async function loadFeeds() {
+  try {
+    const data = await apiJson("/api/feeds");
+    state.feeds = data.feeds || [];
+    renderFeeds();
+  } catch (err) {
+    showToast(`Erro ao carregar feeds: ${err.message}`, "err");
+  }
+}
+
+function renderFilterChips(kind) {
+  const list = state[kind];
+  const container = document.getElementById(`chips-${kind}`);
+  document.getElementById(`count-${kind}`).textContent = String(list.length);
+  container.innerHTML = "";
+
+  if (!list.length) {
+    const empty = document.createElement("span");
+    empty.className = "muted";
+    empty.textContent = "Nenhum termo cadastrado.";
+    container.appendChild(empty);
+    return;
+  }
+
+  list.forEach((term, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const txt = document.createElement("span");
+    txt.textContent = term;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.title = "Remover termo";
+    del.textContent = "×";
+    del.addEventListener("click", () => {
+      state[kind].splice(idx, 1);
+      renderFilterChips(kind);
+      scheduleSimulation();
+    });
+    chip.append(txt, del);
+    container.appendChild(chip);
+  });
+}
+
+function addTermsFromInput(kind) {
+  const input = document.getElementById(`input-${kind}`);
+  const raw = input.value.trim();
+  if (!raw) return;
+  const parts = raw.split(",").map((p) => p.trim()).filter(Boolean);
+  const existingLower = new Set(state[kind].map((t) => t.toLowerCase()));
+  for (const part of parts) {
+    if (!existingLower.has(part.toLowerCase())) {
+      state[kind].push(part);
+      existingLower.add(part.toLowerCase());
+    }
+  }
+  input.value = "";
+  renderFilterChips(kind);
+  scheduleSimulation();
+}
+
+document.getElementById("btn-add-whitelist").addEventListener("click", () => addTermsFromInput("whitelist"));
+document.getElementById("btn-add-blacklist").addEventListener("click", () => addTermsFromInput("blacklist"));
+["whitelist", "blacklist"].forEach((kind) => {
+  document.getElementById(`input-${kind}`).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addTermsFromInput(kind);
+    }
+  });
+});
+
+document.getElementById("btn-save-filters").addEventListener("click", async () => {
+  try {
+    const res = await apiJson("/api/filters", {
+      method: "PUT",
+      body: JSON.stringify({ whitelist: state.whitelist, blacklist: state.blacklist }),
+    });
+    state.whitelist = res.whitelist || [];
+    state.blacklist = res.blacklist || [];
+    renderFilterChips("whitelist");
+    renderFilterChips("blacklist");
+    showToast("Filtros salvos em config/filters.yaml.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+document.getElementById("btn-reset-filters").addEventListener("click", async () => {
+  try {
+    const res = await apiJson("/api/filters/reset", { method: "POST" });
+    state.whitelist = res.whitelist || [];
+    state.blacklist = res.blacklist || [];
+    renderFilterChips("whitelist");
+    renderFilterChips("blacklist");
+    scheduleSimulation();
+    showToast("Filtros restaurados para o padrão.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+async function loadFilters() {
+  try {
+    const data = await apiJson("/api/filters");
+    state.whitelist = data.whitelist || [];
+    state.blacklist = data.blacklist || [];
+    renderFilterChips("whitelist");
+    renderFilterChips("blacklist");
+  } catch (err) {
+    showToast(`Erro ao carregar filtros: ${err.message}`, "err");
+  }
+}
+
+async function runSimulation() {
+  const titulo = document.getElementById("sim-title").value;
+  const texto = document.getElementById("sim-body").value;
+  const box = document.getElementById("sim-result");
+
+  if (!titulo.trim() && !texto.trim()) {
+    box.className = "sim-result sim-neutral";
+    box.textContent = "Digite um título ou resumo acima para simular o filtro em tempo real.";
+    return;
+  }
+
+  try {
+    const res = await apiJson("/api/filters/simulate", {
+      method: "POST",
+      body: JSON.stringify({
+        titulo,
+        texto,
+        whitelist: state.whitelist,
+        blacklist: state.blacklist,
+      }),
+    });
+    box.className = `sim-result ${res.approved ? "sim-approved" : "sim-rejected"}`;
+    box.innerHTML = "";
+
+    const strong = document.createElement("strong");
+    strong.textContent = res.approved ? "APROVADO PARA CURADORIA — " : "DESCARTADO PELO FILTRO — ";
+    const reason = document.createElement("span");
+    reason.textContent = res.reason;
+    box.append(strong, reason);
+
+    if (res.matched_whitelist?.length || res.matched_blacklist?.length) {
+      const details = document.createElement("div");
+      details.className = "field-help";
+      details.style.marginTop = "6px";
+      const parts = [];
+      if (res.matched_whitelist?.length) parts.push(`Whitelist: ${res.matched_whitelist.join(", ")}`);
+      if (res.matched_blacklist?.length) parts.push(`Blacklist: ${res.matched_blacklist.join(", ")}`);
+      details.textContent = parts.join(" | ");
+      box.appendChild(details);
+    }
+  } catch (err) {
+    box.className = "sim-result sim-rejected";
+    box.textContent = `Erro na simulação: ${err.message}`;
+  }
+}
+
+function scheduleSimulation() {
+  clearTimeout(state.simTimer);
+  state.simTimer = setTimeout(runSimulation, 180);
+}
+
+document.getElementById("sim-title").addEventListener("input", scheduleSimulation);
+document.getElementById("sim-body").addEventListener("input", scheduleSimulation);
+
+/* ==================== ABA 4: DECIDIR DEPOIS ==================== */
+function renderDeferred() {
+  const wrap = document.getElementById("deferred-list");
+  const defBadge = document.getElementById("badge-deferred-count");
+  defBadge.textContent = String(state.deferredItems.length);
+  defBadge.classList.toggle("hidden", state.deferredItems.length === 0);
+
+  if (!state.deferredItems.length) {
+    wrap.innerHTML = '<div class="muted">Nenhum rascunho pendente em Decidir Depois.</div>';
+    return;
+  }
+
+  wrap.innerHTML = "";
+  for (const item of state.deferredItems) {
+    const card = document.createElement("div");
+    card.className = "deferred-card";
+
+    const meta = document.createElement("div");
+    meta.className = "deferred-meta";
+    const leftMeta = document.createElement("div");
+    leftMeta.className = "mono-meta";
+    leftMeta.textContent = `#${item.id} • ${item.filename || "sem arquivo"} • ${item.created_at}`;
+
+    const preBadge = document.createElement("span");
+    preBadge.className = `badge ${item.preflight_ok ? "badge-ok" : "badge-err"}`;
+    preBadge.textContent = item.preflight_ok ? "Preflight Liberado" : "Preflight Bloqueado";
+    meta.append(leftMeta, preBadge);
+
+    const titleField = document.createElement("div");
+    titleField.className = "field";
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.value = item.titulo || "";
+    titleInput.maxLength = 160;
+    titleField.appendChild(titleInput);
+
+    const textArea = document.createElement("textarea");
+    textArea.className = "deferred-editor";
+    textArea.rows = 8;
+    textArea.value = item.post_text || "";
+
+    const charInfo = document.createElement("div");
+    charInfo.className = "field-help";
+    const refreshCounter = () => {
+      const len = textArea.value.trim().length;
+      const blockers = item.preflight_bloqueios?.length ? ` | Bloqueios: ${item.preflight_bloqueios.join(", ")}` : "";
+      charInfo.textContent = `${len} / 3.000 caracteres${blockers}`;
+    };
+    refreshCounter();
+    textArea.addEventListener("input", refreshCounter);
+
+    const actions = document.createElement("div");
+    actions.className = "actions-row";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-secondary btn-sm";
+    saveBtn.textContent = "Salvar edição";
+
+    const pubBtn = document.createElement("button");
+    pubBtn.type = "button";
+    pubBtn.className = "btn btn-primary btn-sm";
+    pubBtn.textContent = "Aprovar e Publicar no LinkedIn";
+
+    const rejBtn = document.createElement("button");
+    rejBtn.type = "button";
+    rejBtn.className = "btn btn-danger btn-sm";
+    rejBtn.textContent = "Reprovar e Excluir";
+
+    const setBusy = (busy) => {
+      saveBtn.disabled = busy;
+      pubBtn.disabled = busy;
+      rejBtn.disabled = busy;
+    };
+
+    saveBtn.addEventListener("click", async () => {
+      setBusy(true);
+      try {
+        await apiJson(`/api/deferred/${item.id}`, {
+          method: "PUT",
+          body: JSON.stringify({ titulo: titleInput.value, content: textArea.value }),
+        });
+        await loadDeferred();
+        await loadDashboard();
+        showToast(`Rascunho #${item.id} salvo.`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    pubBtn.addEventListener("click", async () => {
+      setBusy(true);
+      try {
+        const res = await apiJson(`/api/deferred/${item.id}/publish`, {
+          method: "POST",
+          body: JSON.stringify({ titulo: titleInput.value, content: textArea.value }),
+        });
+        await loadDeferred();
+        await loadDashboard();
+        await pollLogsOnce();
+        showToast(`Publicado no LinkedIn (ID: ${res.linkedin_post_id})!`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    rejBtn.addEventListener("click", async () => {
+      setBusy(true);
+      try {
+        await apiJson(`/api/deferred/${item.id}/reject`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        await loadDeferred();
+        await loadDashboard();
+        await pollLogsOnce();
+        showToast(`Rascunho #${item.id} excluído.`, "ok");
+      } catch (err) {
+        showToast(err.message, "err");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    actions.append(saveBtn, pubBtn, rejBtn);
+    card.append(meta, titleField, textArea, charInfo, actions);
+    wrap.appendChild(card);
+  }
+}
+
+async function loadDeferred() {
+  try {
+    const data = await apiJson("/api/deferred");
+    state.deferredItems = data.items || [];
+    renderDeferred();
+  } catch (err) {
+    showToast(`Erro ao carregar Decidir Depois: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("btn-sync-deferred").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-sync-deferred");
+  btn.disabled = true;
+  try {
+    const res = await apiJson("/api/deferred/sync", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    state.deferredItems = res.items || [];
+    renderDeferred();
+    await loadDashboard();
+    await pollLogsOnce();
+    const s = res.summary || {};
+    showToast(
+      `Sincronizado: ${s.promoted_deferred || 0} promovido(s), ${s.imported_orphans || 0} órfão(s).`,
+      "ok",
+    );
+  } catch (err) {
+    showToast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ==================== ABA 5: TOM EDITORIAL ==================== */
+function updateEditorialMetrics() {
+  const text = document.getElementById("editorial-textarea").value;
+  const lines = text ? text.split("\n").length : 0;
+  document.getElementById("editorial-metrics").textContent = `${text.length} caracteres • ${lines} linhas`;
+}
+
+async function loadEditorial() {
+  try {
+    const data = await apiJson("/api/editorial");
+    document.getElementById("editorial-textarea").value = data.content || "";
+    updateEditorialMetrics();
+  } catch (err) {
+    showToast(`Erro ao carregar guia editorial: ${err.message}`, "err");
+  }
+}
+
+document.getElementById("editorial-textarea").addEventListener("input", updateEditorialMetrics);
+
+document.getElementById("btn-save-editorial").addEventListener("click", async () => {
+  const content = document.getElementById("editorial-textarea").value;
+  try {
+    const res = await apiJson("/api/editorial", {
+      method: "PUT",
+      body: JSON.stringify({ content }),
+    });
+    document.getElementById("editorial-textarea").value = res.content;
+    updateEditorialMetrics();
+    showToast("Tom editorial salvo em config/editorial_voz.md.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+document.getElementById("btn-reset-editorial").addEventListener("click", async () => {
+  try {
+    const res = await apiJson("/api/editorial/reset", { method: "POST" });
+    document.getElementById("editorial-textarea").value = res.content;
+    updateEditorialMetrics();
+    showToast("Tom editorial restaurado para o padrão.", "ok");
+  } catch (err) {
+    showToast(err.message, "err");
+  }
+});
+
+/* ==================== INICIALIZAÇÃO ==================== */
+window.addEventListener("DOMContentLoaded", async () => {
+  await Promise.all([
+    loadDashboard(),
+    loadEnv(),
+    loadFeeds(),
+    loadFilters(),
+    loadDeferred(),
+    loadEditorial(),
+    pollLogsOnce(),
+  ]);
+});

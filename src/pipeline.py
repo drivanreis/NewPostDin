@@ -3,7 +3,7 @@
 Passos:
 1. Ingestão de feeds RSS (`config/feeds.yaml`) e deduplicação no SQLite;
 2. Extração segura do artigo escolhido (anti-SSRF);
-3. Geração de rascunho via LLM com prompts XML e skill `skills/editorial_voz.md`;
+3. Geração de rascunho via LLM com prompts XML e guia `config/editorial_voz.md`;
 4. Validação dupla: filtro anti-genérico (`estilo.py`) + travas de publicação (`preflight.py`);
 5. Persistência no SQLite e exportação do post final para `output/`.
 """
@@ -28,7 +28,8 @@ from pydantic import BaseModel
 from src.agent.healthcheck import (
     HealthcheckError,
     gerar_com_fallback,
-    run_gemini_healthcheck,
+    install_secret_log_filter,
+    run_all_healthchecks,
     translate_api_error,
 )
 from src.agent.prompts import (
@@ -37,9 +38,12 @@ from src.agent.prompts import (
     build_draft_prompt,
     build_refine_prompt,
     build_system_prompt,
+    load_editorial_skill,
 )
 from src.db.database import Database
+from src.ingest.filters import evaluate_article_filter
 from src.ingest.rss_fetcher import ExtractedArticle, FetchError, extract_url, fetch_feed_with_cache
+from src.review.telegram_bot import review_post_file, send_post_for_async_review
 from src.validators.estilo import alertas_para_pedido, detectar_generico
 from src.validators.preflight import (
     LIMITE_POST,
@@ -64,13 +68,17 @@ def load_feeds(feeds_path: Path = FEEDS_PATH) -> list[dict[str, str]]:
 
 def step_1_ingest(db: Database, feeds_path: Path = FEEDS_PATH) -> int:
     """Passo 1: ingere feeds RSS habilitados e salva URLs inéditas no SQLite."""
+    feeds = load_feeds(feeds_path)
+    logger.info("Passo 1: carregado(s) %d feed(s) habilitado(s) de %s.", len(feeds), feeds_path)
     novos = 0
-    for feed in load_feeds(feeds_path):
+    total_itens = 0
+    for feed in feeds:
         try:
             result = fetch_feed_with_cache(feed["url"], source_name=feed.get("name", ""))
         except FetchError as exc:
             logger.warning("Falha ao buscar feed %s: %s", feed["url"], exc)
             continue
+        total_itens += len(result.items)
         for item in result.items:
             if db.upsert_article(
                 url=item.url,
@@ -80,123 +88,16 @@ def step_1_ingest(db: Database, feeds_path: Path = FEEDS_PATH) -> int:
                 published_at=item.published_at,
             ):
                 novos += 1
+    logger.info("Passo 1 concluído: %d item(ns) lido(s), %d artigo(s) inédito(s) gravado(s) no SQLite.", total_itens, novos)
     return novos
 
 
 RSS_FALLBACK_MIN_CHARS = 200
 
-_RELEVANCE_KEYWORDS = (
-    # Segurança / Defesa cibernética
-    r"seguran[çc]a(?:\s+da\s+informa[çc][ãa]o|\s+cibern[ée]tica)?",
-    r"defesa\s+cibern[ée]tica",
-    r"ciberseguran[çc]a",
-    r"cyber\s*security",
-    r"infosec",
-    r"cyber\s*defense",
-    r"blue\s+team",
-    r"red\s+team",
-    r"soc",
-    r"siem",
-    r"edr",
-    r"xdr",
-    r"zero\s+trust",
-    r"iam",
-    r"mfa",
-    r"2fa",
-    r"firewall",
-    r"waf",
-    r"pentest",
-    r"threat",
-    r"amea[çc]a",
-    r"incidente",
-    r"breach",
-    r"vazamento",
-    r"phishing",
-    r"engenharia\s+social",
-    r"social\s+engineering",
-    r"criptografia",
-    r"encryption",
-    r"tls",
-    r"ssl",
-    r"ssh",
-    r"cve-\d{4}-\d+",
-    r"cve",
-    r"exploit",
-    r"rce",
-    r"xss",
-    r"sqli",
-    r"ssrf",
-    r"csrf",
-    r"supply\s+chain",
-    r"backdoor",
-    r"botnet",
-    r"ddos",
-    # Vulnerabilidades e malware
-    r"vulnerabilit(?:y|ies)",
-    r"vulnerabilidade",
-    r"patch(?:ing|es)?",
-    r"hotfix",
-    r"advisory",
-    r"malware",
-    r"ransomware",
-    r"trojan",
-    r"spyware",
-    r"rootkit",
-    r"wiper",
-    r"apt",
-    # Infraestrutura de TI, redes e cloud
-    r"infraestrutura",
-    r"infrastructure",
-    r"network(?:ing)?",
-    r"redes?",
-    r"dns",
-    r"bgp",
-    r"vpn",
-    r"proxy",
-    r"servidor(?:es)?",
-    r"server",
-    r"linux",
-    r"windows",
-    r"active\s+directory",
-    r"docker",
-    r"kubernetes",
-    r"container",
-    r"devops",
-    r"devsecops",
-    r"cloud",
-    r"nuvem",
-    r"aws",
-    r"azure",
-    r"gcp",
-    r"backup",
-    # Privacidade e engenharia de software
-    r"privacidade",
-    r"privacy",
-    r"lgpd",
-    r"gdpr",
-    r"prote[çc][ãa]o\s+de\s+dados",
-    r"data\s+protection",
-    r"engenharia\s+de\s+software",
-    r"software\s+engineering",
-    r"api",
-    r"autentica[çc][ãa]o",
-    r"authentication",
-    r"autoriza[çc][ãa]o",
-    r"authorization",
-    r"ci/cd",
-    r"open\s+source",
-)
-
-_RELEVANCE_RE = re.compile(
-    r"\b(?:" + "|".join(_RELEVANCE_KEYWORDS) + r")\b",
-    re.IGNORECASE,
-)
-
 
 def is_article_relevant(titulo: str, texto: str) -> bool:
-    """Filtro local (zero tokens) de relevância editorial pelo título e texto extraído."""
-    conteudo = f"{titulo}\n{texto}"
-    return bool(_RELEVANCE_RE.search(conteudo))
+    """Filtro local (zero tokens) de relevância editorial via config/filters.yaml."""
+    return evaluate_article_filter(titulo, texto).approved
 
 
 def step_2_extract(
@@ -268,7 +169,9 @@ def _generate_structured(
 
 def step_3_generate(article: ExtractedArticle, dry_run: bool = False) -> RascunhoIA:
     """Passo 3: gera rascunho estruturado usando a skill de voz e proteção XML."""
+    voz_markdown = load_editorial_skill()
     if dry_run:
+        logger.info("Passo 3 (dry-run): gerando rascunho local sem chamar API Gemini.")
         resumo = article.descricao or article.texto[:400]
         return RascunhoIA(
             titulo=article.titulo[:120] or "Rascunho de curadoria",
@@ -282,8 +185,9 @@ def step_3_generate(article: ExtractedArticle, dry_run: bool = False) -> Rascunh
             dados_para_confirmar=["[CONFIRMAR: adicione sua visão prática ou impacto observado no seu ambiente]"],
         )
 
+    logger.info("Passo 3: gerando rascunho via API Gemini...")
     return _generate_structured(
-        build_system_prompt(),
+        build_system_prompt(voz_markdown=voz_markdown),
         build_draft_prompt(article.titulo, article.final_url, article.texto),
         RascunhoIA,
     )
@@ -367,7 +271,7 @@ def step_5_export(
 ) -> Path:
     """Passo 5: grava o post final em `output/` e persiste o histórico no SQLite."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^a-z0-9]+", "-", rascunho.titulo.lower()).strip("-")[:50] or "post"
+    slug = re.sub(r"[^a-z0-9]+", "-", rascunho.titulo.lower()).strip("-")[:36] or "post"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_file = output_dir / f"{stamp}-{slug}.md"
 
@@ -385,7 +289,7 @@ def step_5_export(
     out_file.write_text(conteudo, encoding="utf-8")
 
     status = "ready" if preflight.liberado else "needs_review"
-    db.save_post(
+    post_id = db.save_post(
         article_id=article_id,
         titulo=rascunho.titulo,
         gancho=rascunho.gancho,
@@ -395,13 +299,122 @@ def step_5_export(
         output_path=str(out_file),
     )
     db.mark_article_status(article_id, "processed")
+    logger.info(
+        "Passo 5 concluído: post_id=%d salvo no SQLite (status=%s, preflight=%s) e exportado em %s.",
+        post_id,
+        status,
+        "LIBERADO" if preflight.liberado else "BLOQUEADO",
+        out_file,
+    )
     return out_file
 
 
-def run_pipeline(dry_run: bool = False) -> Path | None:
-    """Executa o pipeline completo de 5 passos (com diagnóstico prévio em modo real)."""
-    if not dry_run:
-        run_gemini_healthcheck()
+def run_simulation_preview(feeds_path: Path = FEEDS_PATH) -> dict[str, Any]:
+    """Modo 1 (Simulação/Pesquisa): lê RSS + filters.yaml e gera preview em memória sem gravar disco/SQLite."""
+    feeds = load_feeds(feeds_path)
+    logger.info("Simulação: lendo %d feed(s) habilitado(s) de %s (sem escrita em disco/SQLite).", len(feeds), feeds_path)
+
+    scanned_items = 0
+    matched_items = 0
+    selected_candidate: ExtractedArticle | None = None
+    selected_source = ""
+    selected_filter: dict[str, Any] | None = None
+
+    for feed in feeds:
+        try:
+            result = fetch_feed_with_cache(feed["url"], source_name=feed.get("name", ""))
+        except FetchError as exc:
+            logger.warning("Simulação: falha ao buscar feed %s: %s", feed["url"], exc)
+            continue
+
+        for item in result.items:
+            scanned_items += 1
+            filtro = evaluate_article_filter(item.title, item.summary)
+            if not filtro.approved:
+                continue
+            matched_items += 1
+            if selected_candidate is None:
+                dominio = (urlparse(item.url).hostname or "").removeprefix("www.")
+                selected_candidate = ExtractedArticle(
+                    url=item.url,
+                    final_url=item.url,
+                    dominio=dominio,
+                    titulo=item.title.strip(),
+                    descricao=item.summary.strip()[:300],
+                    texto=item.summary.strip() or item.title.strip(),
+                )
+                selected_source = item.source or feed.get("name", "")
+                selected_filter = filtro.model_dump()
+
+    if selected_candidate is None:
+        logger.info(
+            "Simulação concluída: %d feed(s), %d item(ns) lido(s), nenhum aprovado por filters.yaml.",
+            len(feeds),
+            scanned_items,
+        )
+        return {
+            "ok": True,
+            "mode": "simulation",
+            "scanned_feeds": len(feeds),
+            "scanned_items": scanned_items,
+            "matched_items": 0,
+            "selected_article": None,
+            "filter": None,
+            "draft": None,
+            "message": "Nenhum item recente dos feeds passou pelos filtros atuais de Whitelist/Blacklist.",
+        }
+
+    rascunho = step_3_generate(selected_candidate, dry_run=True)
+    rascunho, avisos, preflight = step_4_validate(
+        rascunho,
+        dry_run=True,
+        article_url=selected_candidate.final_url,
+    )
+    post_text = texto_do_post(rascunho.gancho, rascunho.corpo)
+    logger.info(
+        "Simulação concluída sem gravação em disco/SQLite: %d/%d item(ns) aprovado(s); preview gerado para '%s'.",
+        matched_items,
+        scanned_items,
+        selected_candidate.titulo,
+    )
+    return {
+        "ok": True,
+        "mode": "simulation",
+        "scanned_feeds": len(feeds),
+        "scanned_items": scanned_items,
+        "matched_items": matched_items,
+        "selected_article": {
+            "title": selected_candidate.titulo,
+            "url": selected_candidate.final_url,
+            "source": selected_source,
+            "dominio": selected_candidate.dominio,
+        },
+        "filter": selected_filter,
+        "draft": {
+            "titulo": rascunho.titulo,
+            "gancho": rascunho.gancho,
+            "corpo": rascunho.corpo,
+            "hashtags": rascunho.hashtags,
+            "estilo_avisos": avisos,
+            "preflight_liberado": preflight.liberado,
+            "preflight_bloqueios": preflight.bloqueios,
+            "post_text": post_text,
+        },
+        "message": f"Preview gerado em memória ({matched_items} de {scanned_items} artigos passaram no filtro).",
+    }
+
+
+def run_pipeline(
+    dry_run: bool = False,
+    wait_review: bool = False,
+    send_telegram: bool = True,
+) -> Path | None:
+    """Executa o pipeline real (ou delega para simulação em memória se `dry_run=True`)."""
+    if dry_run:
+        run_simulation_preview()
+        return None
+
+    run_all_healthchecks()
     db = Database()
     step_1_ingest(db)
 
@@ -424,15 +437,23 @@ def run_pipeline(dry_run: bool = False) -> Path | None:
             db.mark_article_status(pending["id"], "error")
             continue
 
-        if not is_article_relevant(candidate.titulo, candidate.texto):
+        filtro = evaluate_article_filter(candidate.titulo, candidate.texto)
+        if not filtro.approved:
             logger.info(
-                "Artigo ignorado por estar fora de escopo: %s (%s)",
+                "Passo 2: artigo ignorado por filters.yaml (%s): %s (%s)",
+                filtro.reason,
                 candidate.titulo or pending["url"],
                 pending["url"],
             )
             db.mark_article_status(pending["id"], "skipped")
             continue
 
+        logger.info(
+            "Passo 2: artigo #%d selecionado e aprovado por filters.yaml (%s): %s",
+            pending["id"],
+            filtro.reason,
+            candidate.titulo or pending["url"],
+        )
         article = candidate
         selected_id = pending["id"]
         break
@@ -440,41 +461,67 @@ def run_pipeline(dry_run: bool = False) -> Path | None:
     if article is None or selected_id is None:
         return None
 
-    rascunho = step_3_generate(article, dry_run=dry_run)
+    rascunho = step_3_generate(article, dry_run=False)
     rascunho, avisos, preflight = step_4_validate(
         rascunho,
-        dry_run=dry_run,
+        dry_run=False,
         article_url=article.final_url,
     )
-    return step_5_export(db, selected_id, rascunho, avisos, preflight)
+    out_file = step_5_export(db, selected_id, rascunho, avisos, preflight)
+    if wait_review:
+        review_post_file(out_file, db=db)
+    elif send_telegram:
+        msg_id, _ = send_post_for_async_review(out_file, db=db)
+        logger.info(
+            "Passo 6 concluído: rascunho enviado ao Telegram (msg_id=%d, status=awaiting_telegram).",
+            msg_id,
+        )
+    return out_file
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    install_secret_log_filter()
     parser = argparse.ArgumentParser(description="Pipeline editorial NewPostDin (5 passos)")
     parser.add_argument("--dry-run", action="store_true", help="Executa sem chamar API da LLM")
     parser.add_argument(
         "--check-api",
         action="store_true",
-        help="Executa apenas o diagnóstico da API Gemini (.env, chave e conexão)",
+        help="Executa apenas o diagnóstico das APIs (Gemini, Telegram e LinkedIn)",
+    )
+    parser.add_argument(
+        "--wait-review",
+        action="store_true",
+        help="Envia o post para revisão no Telegram e aguarda aprovação/rejeição",
     )
     args = parser.parse_args()
 
     try:
         if args.check_api:
-            masked = run_gemini_healthcheck()
-            print(f"Diagnóstico da API Gemini concluído com sucesso ({masked}).")
+            res = run_all_healthchecks()
+            print(
+                "Diagnóstico das APIs concluído com sucesso "
+                f"(Gemini={res['gemini_key']}, Telegram=@{res['telegram_bot']}, LinkedIn={res['linkedin_name']})."
+            )
             return
-        out = run_pipeline(dry_run=args.dry_run)
+        if args.dry_run:
+            preview = run_simulation_preview()
+            print(preview["message"])
+            if preview["draft"]:
+                print(f"\n--- PREVIEW ({preview['draft']['titulo']}) ---\n{preview['draft']['post_text']}")
+            return
+        out = run_pipeline(dry_run=False, wait_review=args.wait_review)
     except HealthcheckError as exc:
-        logger.error("Falha no diagnóstico da API Gemini (etapa %d): %s", exc.etapa, exc)
+        logger.error("Falha no diagnóstico inicial das APIs (etapa %d): %s", exc.etapa, exc)
         sys.exit(1)
     except Exception as exc:
         logger.error("Erro fatal durante execução do pipeline: %s", exc)
         sys.exit(1)
 
-    if out:
+    if out and out.exists():
         print(f"Post salvo em: {out}")
+    elif out:
+        print(f"Post revisado e concluído via Telegram: {out.name}")
     else:
         print("Nenhum artigo pendente encontrado.")
 

@@ -1,0 +1,103 @@
+whitelist:
+- seguranca da informacao
+- seguranca cibernetica
+- defesa cibernetica
+- ciberseguranca
+- cybersecurity
+- cyber security
+- infosec
+- cyber defense
+- blue team
+- red team
+- soc
+- siem
+- edr
+- xdr
+- zero trust
+- iam
+- mfa
+- 2fa
+- firewall
+- waf
+- pentest
+- threat
+- ameaca
+- incidente
+- breach
+- vazamento
+- phishing
+- engenharia social
+- social engineering
+- criptografia
+- encryption
+- tls
+- ssl
+- ssh
+- cve
+- exploit
+- rce
+- xss
+- sqli
+- ssrf
+- csrf
+- supply chain
+- backdoor
+- botnet
+- ddos
+- vulnerability
+- vulnerabilities
+- vulnerabilidade
+- patch
+- patching
+- hotfix
+- advisory
+- malware
+- ransomware
+- trojan
+- spyware
+- rootkit
+- wiper
+- apt
+- infraestrutura
+- infrastructure
+- network
+- networking
+- rede
+- redes
+- dns
+- bgp
+- vpn
+- proxy
+- servidor
+- servidores
+- server
+- linux
+- windows
+- active directory
+- docker
+- kubernetes
+- container
+- devops
+- devsecops
+- cloud
+- nuvem
+- aws
+- azure
+- gcp
+- backup
+- privacidade
+- privacy
+- lgpd
+- gdpr
+- protecao de dados
+- data protection
+- engenharia de software
+- software engineering
+- api
+- autenticacao
+- authentication
+- autorizacao
+- authorization
+- ci/cd
+- open source
+blacklist: []

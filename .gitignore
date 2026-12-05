@@ -4,6 +4,10 @@
 .env
 .env.*
 !.env.example
+ENV-TRUE*
+*.rar
+*.zip
+*.7z
 *.pem
 *.key
 

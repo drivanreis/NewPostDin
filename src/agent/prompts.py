@@ -5,10 +5,13 @@ Portado de `apps/api/src/ia.ts`.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, model_validator
 
-DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[2] / "skills" / "editorial_voz.md"
+logger = logging.getLogger(__name__)
+
+DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[2] / "config" / "editorial_voz.md"
 LIMITE_CARACTERES_POST = 3_000
 
 
@@ -47,7 +50,9 @@ def load_editorial_skill(skill_path: Path = DEFAULT_SKILL_PATH) -> str:
     """Lê a skill Markdown de voz editorial."""
     if not skill_path.exists():
         raise FileNotFoundError(f"Skill editorial não encontrada: {skill_path}")
-    return skill_path.read_text(encoding="utf-8").strip()
+    content = skill_path.read_text(encoding="utf-8").strip()
+    logger.info("Guia editorial carregado de %s (%d caracteres).", skill_path, len(content))
+    return content
 
 
 def build_system_prompt(voz_markdown: str | None = None) -> str:

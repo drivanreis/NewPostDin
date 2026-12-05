@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NewPostDin — Painel Editorial Local</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">NP</div>
+        <div>
+          <h1>NewPostDin</h1>
+          <p class="subtitle">Curadoria RSS, redação técnica com Gemini e revisão via Telegram</p>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="host-pill" title="Servidor vinculado exclusivamente ao loopback local">127.0.0.1:8000</span>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Seções do painel">
+      <button class="tab-btn active" data-tab="painel" role="tab" aria-selected="true">Painel</button>
+      <button class="tab-btn" data-tab="chaves" role="tab" aria-selected="false">Chaves (.env)</button>
+      <button class="tab-btn" data-tab="fontes" role="tab" aria-selected="false">Fontes e Filtros</button>
+      <button class="tab-btn" data-tab="decidir" role="tab" aria-selected="false">
+        Decidir Depois <span class="tab-count hidden" id="badge-deferred-count">0</span>
+      </button>
+      <button class="tab-btn" data-tab="editorial" role="tab" aria-selected="false">Tom Editorial</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div id="toast-area" class="toast-area" aria-live="polite"></div>
+
+    <!-- ABA 1: PAINEL -->
+    <section id="tab-painel" class="tab-panel active" role="tabpanel">
+      <div class="section-header">
+        <div>
+          <h2>Modos de Execução</h2>
+          <p class="muted">Escolha entre teste rápido em memória ou geração real com envio assíncrono ao Telegram.</p>
+        </div>
+        <div class="actions-row">
+          <span class="badge badge-neutral" id="pipeline-status-badge">Ocioso</span>
+          <button id="btn-refresh-dashboard" class="btn btn-ghost btn-sm">Atualizar dados</button>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <article class="card mode-card">
+          <div class="card-head">
+            <div>
+              <h3>Modo 1 — Simulação / Pesquisa</h3>
+              <p class="muted">Teste rápido sem efeitos colaterais.</p>
+            </div>
+            <span class="badge badge-ok">Zero cota</span>
+          </div>
+          <p class="mode-desc">
+            Lê os feeds RSS ativos e aplica os filtros de <code>config/filters.yaml</code>. Gera um rascunho de exemplo na tela <strong>sem</strong> chamar Gemini, <strong>sem</strong> salvar em <code>output/</code> e <strong>sem</strong> gravar no SQLite.
+          </p>
+          <div class="actions-row">
+            <button id="btn-run-sim" class="btn btn-secondary">Executar Simulação</button>
+          </div>
+        </article>
+
+        <article class="card mode-card mode-card-real">
+          <div class="card-head">
+            <div>
+              <h3>Modo 2 — Modo Real (Gemini + Telegram)</h3>
+              <p class="muted">Geração, preflight e envio com 3 botões.</p>
+            </div>
+            <span class="badge badge-warn">Envio assíncrono</span>
+          </div>
+          <p class="mode-desc">
+            Valida APIs, seleciona o próximo artigo, gera o post via Gemini + <code>editorial_voz.md</code>, valida preflight, grava no SQLite/<code>output/</code> e envia ao Telegram (<code>Aprovar</code>, <code>Decidir depois</code>, <code>Reprovar</code>) sem travar.
+          </p>
+          <div class="actions-row">
+            <button id="btn-run-real" class="btn btn-primary">Executar Modo Real</button>
+          </div>
+        </article>
+      </div>
+
+      <div id="pipeline-last-result" class="result-banner hidden"></div>
+
+      <article id="sim-preview-card" class="card hidden">
+        <div class="card-head">
+          <div>
+            <h3>Preview da Simulação (Somente Memória)</h3>
+            <p class="muted" id="sim-preview-meta">—</p>
+          </div>
+          <button type="button" id="btn-close-sim-preview" class="btn btn-xs btn-ghost">Ocultar</button>
+        </div>
+        <pre id="sim-preview-body" class="modal-pre"></pre>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Logs Transparentes</h2>
+            <p class="muted">Erros, status HTTP, listener do Telegram e latências em tempo real (segredos mascarados).</p>
+          </div>
+          <button id="btn-clear-logs" class="btn btn-xs btn-ghost">Limpar</button>
+        </div>
+        <div id="log-console" class="log-console" role="log" aria-live="polite">
+          <div class="log-empty">Nenhum evento registrado nesta sessão ainda.</div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Histórico do SQLite</h2>
+            <p class="muted" id="sqlite-stats-line">Carregando estatísticas...</p>
+          </div>
+          <div class="segmented">
+            <button class="seg-btn active" data-history-view="posts">Posts gerados</button>
+            <button class="seg-btn" data-history-view="articles">Artigos RSS</button>
+          </div>
+        </div>
+
+        <div id="history-posts-wrap" class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Título</th>
+                <th>Fonte</th>
+                <th>Status</th>
+                <th>Preflight</th>
+                <th>Data (UTC)</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-posts"></tbody>
+          </table>
+        </div>
+
+        <div id="history-articles-wrap" class="table-wrap hidden">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Título</th>
+                <th>Fonte</th>
+                <th>Status</th>
+                <th>Data (UTC)</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-articles"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- ABA 2: CHAVES (.env) -->
+    <section id="tab-chaves" class="tab-panel" role="tabpanel">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Configuração de Chaves (.env)</h2>
+            <p class="muted">As chaves são gravadas localmente no arquivo <code>.env</code> (protegido pelo <code>.gitignore</code>). Segredos já salvos aparecem mascarados.</p>
+          </div>
+          <span class="badge badge-neutral" id="env-file-badge">Verificando .env...</span>
+        </div>
+
+        <form id="form-env" class="env-form" novalidate>
+          <div id="env-fields-container" class="env-grid"></div>
+          <div id="telegram-discover-box" class="discover-box hidden"></div>
+          <div class="actions-row">
+            <button type="submit" id="btn-save-env" class="btn btn-primary">Salvar no .env</button>
+          </div>
+        </form>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Testes Individuais de Conexão</h2>
+            <p class="muted">Valida as credenciais digitadas acima ou as já salvas no <code>.env</code>.</p>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="test-box">
+            <div class="test-box-head">
+              <strong>1. API Gemini</strong>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-test-gemini">Testar Gemini</button>
+            </div>
+            <div id="result-test-gemini" class="test-result muted">Ainda não testado.</div>
+          </div>
+
+          <div class="test-box">
+            <div class="test-box-head">
+              <strong>2. Bot Telegram</strong>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-test-telegram">Testar Telegram</button>
+            </div>
+            <div id="result-test-telegram" class="test-result muted">Ainda não testado.</div>
+          </div>
+
+          <div class="test-box">
+            <div class="test-box-head">
+              <strong>3. API LinkedIn</strong>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-test-linkedin">Testar LinkedIn</button>
+            </div>
+            <div id="result-test-linkedin" class="test-result muted">Ainda não testado.</div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ABA 3: FONTES E FILTROS -->
+    <section id="tab-fontes" class="tab-panel" role="tabpanel">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Descobrir Novas Fontes RSS com IA (Gemini)</h2>
+            <p class="muted">Sugere feeds para um tema e valida por HTTP + XML RSS/Atom real (com bloqueio anti-SSRF) antes de exibir.</p>
+          </div>
+        </div>
+        <div class="discover-bar">
+          <input type="text" id="discover-theme" placeholder="Ex.: segurança da informação, cibersegurança, IA, cloud" maxlength="200" />
+          <button type="button" id="btn-discover-feeds" class="btn btn-primary">Pesquisar novas fontes com IA</button>
+        </div>
+        <div id="discover-results" class="discover-results hidden"></div>
+      </article>
+
+      <div class="grid-2">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Fontes RSS (<code>config/feeds.yaml</code>)</h2>
+              <p class="muted">Adicione, edite, ative ou remova feeds de notícias.</p>
+            </div>
+          </div>
+
+          <form id="form-add-feed" class="feed-form">
+            <input type="hidden" id="feed-edit-index" value="-1" />
+            <div class="field">
+              <label for="feed-name">Nome da fonte</label>
+              <input type="text" id="feed-name" placeholder="Ex.: Krebs on Security" required maxlength="120" />
+            </div>
+            <div class="field">
+              <label for="feed-url">URL do feed RSS/Atom</label>
+              <input type="url" id="feed-url" placeholder="https://..." required maxlength="500" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="feed-category">Categoria</label>
+                <input type="text" id="feed-category" value="seginfo" placeholder="seginfo" maxlength="60" />
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="feed-enabled" checked />
+                <span>Ativo</span>
+              </label>
+            </div>
+            <div class="actions-row">
+              <button type="submit" id="btn-submit-feed" class="btn btn-primary btn-sm">Adicionar feed</button>
+              <button type="button" id="btn-cancel-feed-edit" class="btn btn-ghost btn-sm hidden">Cancelar edição</button>
+            </div>
+          </form>
+
+          <div id="feeds-list" class="feeds-list"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>Simulador de Filtro em Tempo Real</h2>
+              <p class="muted">Teste como um artigo será avaliado pelas regras de Whitelist e Blacklist atuais.</p>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="sim-title">Título simulado do artigo</label>
+            <input type="text" id="sim-title" placeholder="Ex.: Critical RCE vulnerability patched in Kubernetes ingress" />
+          </div>
+          <div class="field">
+            <label for="sim-body">Resumo ou texto do artigo</label>
+            <textarea id="sim-body" rows="5" placeholder="Cole um trecho de notícia para testar imediatamente..."></textarea>
+          </div>
+
+          <div id="sim-result" class="sim-result sim-neutral">
+            Digite um título ou resumo acima para simular o filtro em tempo real.
+          </div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Filtros Editoriais (<code>config/filters.yaml</code>)</h2>
+            <p class="muted">Whitelist define termos relevantes (se vazia, aprova tudo que não estiver na Blacklist). Blacklist bloqueia imediatamente.</p>
+          </div>
+          <div class="actions-row">
+            <button type="button" id="btn-reset-filters" class="btn btn-ghost btn-sm">Restaurar padrão</button>
+            <button type="button" id="btn-save-filters" class="btn btn-primary btn-sm">Salvar Filtros</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="filter-box">
+            <h3>Whitelist (termos permitidos) <span class="count-pill" id="count-whitelist">0</span></h3>
+            <div class="chip-input-row">
+              <input type="text" id="input-whitelist" placeholder="Adicionar termo(s) separados por vírgula..." />
+              <button type="button" id="btn-add-whitelist" class="btn btn-secondary btn-sm">Adicionar</button>
+            </div>
+            <div id="chips-whitelist" class="chips-wrap"></div>
+          </div>
+
+          <div class="filter-box">
+            <h3>Blacklist (termos bloqueados) <span class="count-pill" id="count-blacklist">0</span></h3>
+            <div class="chip-input-row">
+              <input type="text" id="input-blacklist" placeholder="Ex.: patrocinado, webinar, cupom..." />
+              <button type="button" id="btn-add-blacklist" class="btn btn-secondary btn-sm">Adicionar</button>
+            </div>
+            <div id="chips-blacklist" class="chips-wrap"></div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ABA 4: DECIDIR DEPOIS -->
+    <section id="tab-decidir" class="tab-panel" role="tabpanel">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Decidir Depois</h2>
+            <p class="muted">Rascunhos adiados no Telegram ou sincronizados da pasta <code>output/</code>. Edite o texto e publique ou exclua em definitivo.</p>
+          </div>
+          <div class="actions-row">
+            <button type="button" id="btn-sync-deferred" class="btn btn-secondary btn-sm">Sincronizar órfãos de output/</button>
+          </div>
+        </div>
+        <div id="deferred-list" class="deferred-list">
+          <div class="muted">Carregando rascunhos pendentes...</div>
+        </div>
+      </article>
+    </section>
+
+    <!-- ABA 5: TOM EDITORIAL -->
+    <section id="tab-editorial" class="tab-panel" role="tabpanel">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Tom Editorial e Voz (<code>config/editorial_voz.md</code>)</h2>
+            <p class="muted">Ajuste persona, regras de escrita, público-alvo e estilo do post sem abrir código Python.</p>
+          </div>
+          <div class="actions-row">
+            <button type="button" id="btn-reset-editorial" class="btn btn-ghost btn-sm">Restaurar padrão</button>
+            <button type="button" id="btn-save-editorial" class="btn btn-primary btn-sm">Salvar Tom Editorial</button>
+          </div>
+        </div>
+
+        <div class="editorial-tips">
+          <strong>Dica de personalização:</strong> altere a seção <code>## Persona, Voz e Estilo</code> para adaptar o nicho (ex.: Cloud, DevOps, Dados, Gestão de TI) mantendo as regras de segurança e o teto de 3.000 caracteres.
+        </div>
+
+        <textarea id="editorial-textarea" class="editorial-editor" rows="22" spellcheck="true"></textarea>
+        <div class="editorial-footer">
+          <span id="editorial-metrics" class="muted">0 caracteres • 0 linhas</span>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <!-- MODAL DE VISUALIZAÇÃO DE RASCUNHO -->
+  <div id="post-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h3 id="modal-title">Rascunho</h3>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-close-modal">Fechar</button>
+      </div>
+      <pre id="modal-body" class="modal-pre"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

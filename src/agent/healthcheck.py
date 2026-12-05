@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import socket
 import time
 from pathlib import Path
@@ -13,6 +14,8 @@ import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
+
+from src.publish.linkedin_client import LinkedInError, get_userinfo
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,46 @@ def mask_api_key(api_key: str) -> str:
     if len(api_key) <= 10:
         return "***"
     return f"{api_key[:6]}...{api_key[-4:]}"
+
+
+_BOT_URL_RE = re.compile(r"(bot)(\d{5,}:[A-Za-z0-9_-]{8,})")
+_BEARER_RE = re.compile(r"(Bearer\s+)([A-Za-z0-9._-]{8,})", re.IGNORECASE)
+_ENV_SECRET_KEYS = ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN")
+
+
+def sanitize_secrets(text: str) -> str:
+    """Mascara tokens de bot Telegram, Bearer tokens e segredos do ambiente em strings de log."""
+    out = text
+    for key in _ENV_SECRET_KEYS:
+        val = (os.getenv(key) or "").strip()
+        if len(val) >= 6 and val in out:
+            out = out.replace(val, mask_api_key(val))
+    out = _BOT_URL_RE.sub(lambda m: f"{m.group(1)}{mask_api_key(m.group(2))}", out)
+    out = _BEARER_RE.sub(lambda m: f"{m.group(1)}{mask_api_key(m.group(2))}", out)
+    return out
+
+
+class SecretMaskingFilter(logging.Filter):
+    """Filtro de logging que mascara tokens/segredos preservando endpoints e status HTTP."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            masked = sanitize_secrets(rendered)
+            if masked != rendered:
+                record.msg = masked
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+def install_secret_log_filter() -> None:
+    """Aplica SecretMaskingFilter nos handlers do logger raiz para evitar vazamento em httpx/CLI."""
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if not any(isinstance(flt, SecretMaskingFilter) for flt in handler.filters):
+            handler.addFilter(SecretMaskingFilter())
 
 
 def _check_env_exists(env_path: Path) -> None:
@@ -232,3 +275,83 @@ def run_gemini_healthcheck(
     masked = mask_api_key(api_key)
     logger.info("API Gemini operacional (chave %s, modelo inicial %s).", masked, modelos[0])
     return masked
+
+
+def run_telegram_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, str]:
+    """Valida TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID via getMe e getChat sem enviar mensagens."""
+    if env_path.is_file():
+        load_dotenv(dotenv_path=env_path, override=False)
+
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        raise HealthcheckError(
+            4,
+            "TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID devem estar configurados no .env.",
+        )
+
+    base = f"https://api.telegram.org/bot{token}"
+    try:
+        me_resp = httpx.get(f"{base}/getMe", timeout=15.0)
+    except httpx.HTTPError as exc:
+        raise HealthcheckError(4, f"Sem conexão com api.telegram.org (getMe): {exc}") from exc
+
+    if me_resp.status_code != 200 or not me_resp.json().get("ok"):
+        raise HealthcheckError(
+            4,
+            f"TELEGRAM_BOT_TOKEN inválido ou recusado em getMe (HTTP {me_resp.status_code}).",
+        )
+    bot_username = str((me_resp.json().get("result") or {}).get("username") or "?")
+
+    try:
+        chat_resp = httpx.post(f"{base}/getChat", json={"chat_id": chat_id}, timeout=15.0)
+    except httpx.HTTPError as exc:
+        raise HealthcheckError(4, f"Sem conexão com api.telegram.org (getChat): {exc}") from exc
+
+    if chat_resp.status_code != 200 or not chat_resp.json().get("ok"):
+        desc = ""
+        try:
+            desc = str(chat_resp.json().get("description") or "")
+        except Exception:
+            pass
+        raise HealthcheckError(
+            4,
+            f"TELEGRAM_CHAT_ID inválido ou inacessível em getChat (HTTP {chat_resp.status_code}"
+            f"{f': {desc}' if desc else ''}).",
+        )
+    validated_chat_id = str((chat_resp.json().get("result") or {}).get("id") or chat_id)
+    logger.info("API Telegram operacional (bot @%s, chat_id=%s).", bot_username, validated_chat_id)
+    return bot_username, validated_chat_id
+
+
+def run_linkedin_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, str]:
+    """Valida LINKEDIN_ACCESS_TOKEN via /v2/userinfo e registra nome e sub do perfil."""
+    if env_path.is_file():
+        load_dotenv(dotenv_path=env_path, override=False)
+
+    try:
+        info = get_userinfo()
+    except LinkedInError as exc:
+        raise HealthcheckError(5, str(exc)) from exc
+
+    name = (info.get("name") or "").strip() or "Perfil autenticado"
+    sub = str(info["sub"]).strip()
+    logger.info("API LinkedIn operacional (perfil=%s, sub=%s).", name, sub)
+    return name, sub
+
+
+def run_all_healthchecks(
+    env_path: Path = DEFAULT_ENV_PATH,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Executa em sequência os diagnósticos Gemini, Telegram e LinkedIn."""
+    gemini_masked = run_gemini_healthcheck(env_path=env_path, model=model)
+    tg_user, tg_chat = run_telegram_healthcheck(env_path=env_path)
+    li_name, li_sub = run_linkedin_healthcheck(env_path=env_path)
+    return {
+        "gemini_key": gemini_masked,
+        "telegram_bot": tg_user,
+        "telegram_chat_id": tg_chat,
+        "linkedin_name": li_name,
+        "linkedin_sub": li_sub,
+    }

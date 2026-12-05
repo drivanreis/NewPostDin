@@ -9,7 +9,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY config/ ./config/
-COPY skills/ ./skills/
 COPY src/ ./src/
 
 RUN mkdir -p /app/data /app/output

@@ -7,10 +7,12 @@ services:
     environment:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      - LINKEDIN_ACCESS_TOKEN=${LINKEDIN_ACCESS_TOKEN:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
       - LINKEDIN_DOMINIOS_BLOQUEADOS=${LINKEDIN_DOMINIOS_BLOQUEADOS:-}
     volumes:
       - ./config:/app/config:ro
-      - ./skills:/app/skills:ro
       - ./data:/app/data
       - ./output:/app/output
     restart: "no"
