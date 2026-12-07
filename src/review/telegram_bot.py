@@ -129,14 +129,6 @@ def _send_for_review(
     return message_id
 
 
-def _append_status_stamp(base_text: str, status_line: str) -> str:
-    """Anexa linha separadora e carimbo de status mantendo o teto de 4096 caracteres."""
-    suffix = f"\n\n---\n{status_line}"
-    max_body = TELEGRAM_MAX_TEXT - len(suffix)
-    trimmed = base_text.strip()[:max_body].rstrip()
-    return f"{trimmed}{suffix}"
-
-
 def _edit_message(
     client: httpx.Client,
     token: str,
@@ -152,6 +144,7 @@ def _edit_message(
             "chat_id": chat_id,
             "message_id": message_id,
             "text": new_text[:TELEGRAM_MAX_TEXT],
+            "disable_web_page_preview": True,
             "reply_markup": {"inline_keyboard": []},
         },
     )
@@ -267,7 +260,7 @@ def _handle_callback(
                 token,
                 chat_id,
                 int(message_id),
-                _append_status_stamp(body, "✅ STATUS: APROVADO E PUBLICADO NO LINKEDIN"),
+                f"✅ Publicado no LinkedIn ({post_id}): {filename}",
             )
         logger.info("Post %s publicado no LinkedIn (ID=%s) e removido de output/.", filename, post_id)
         return
@@ -283,7 +276,7 @@ def _handle_callback(
                 token,
                 chat_id,
                 int(message_id),
-                _append_status_stamp(body, "⏳ STATUS: MOVIDO PARA DECIDIR DEPOIS NO PAINEL WEB"),
+                f'⏳ Movido para "Decidir Depois" no painel: {filename}',
             )
         logger.info("Post %s movido para Decidir Depois (arquivo mantido em output/).", filename)
         return
@@ -300,7 +293,7 @@ def _handle_callback(
             token,
             chat_id,
             int(message_id),
-            _append_status_stamp(body, "❌ STATUS: REPROVADO E EXCLUÍDO"),
+            f"❌ Reprovado e excluído de output/: {filename}",
         )
     logger.info("Post %s reprovado, marcado como rejected e removido de output/.", filename)
 

@@ -292,6 +292,10 @@ def test_telegram_3_botoes_reconciliacao_e_offset(tmp_path: Path, monkeypatch) -
     )
     assert not md_approve.exists()
     assert db.get_post(pid_approve)["status"] == "published"
+    edit_approve = [p for m, p in calls if m == "editMessageText"][-1]
+    assert edit_approve["text"] == f"✅ Publicado no LinkedIn (urn:li:share:999): {md_approve.name}"
+    assert edit_approve["disable_web_page_preview"] is True
+    assert edit_approve["reply_markup"] == {"inline_keyboard": []}
 
     # 2) Clique em Decidir depois (mantem .md intacto!)
     tg_mod._handle_callback(
@@ -309,6 +313,10 @@ def test_telegram_3_botoes_reconciliacao_e_offset(tmp_path: Path, monkeypatch) -
     )
     assert md_defer.exists()
     assert db.get_post(pid_defer)["status"] == "deferred"
+    edit_defer = [p for m, p in calls if m == "editMessageText"][-1]
+    assert edit_defer["text"] == f'⏳ Movido para "Decidir Depois" no painel: {md_defer.name}'
+    assert edit_defer["disable_web_page_preview"] is True
+    assert edit_defer["reply_markup"] == {"inline_keyboard": []}
 
     # 3) Clique em Reprovar
     tg_mod._handle_callback(
@@ -326,6 +334,10 @@ def test_telegram_3_botoes_reconciliacao_e_offset(tmp_path: Path, monkeypatch) -
     )
     assert not md_reject.exists()
     assert db.get_post(pid_reject)["status"] == "rejected"
+    edit_reject = [p for m, p in calls if m == "editMessageText"][-1]
+    assert edit_reject["text"] == f"❌ Reprovado e excluído de output/: {md_reject.name}"
+    assert edit_reject["disable_web_page_preview"] is True
+    assert edit_reject["reply_markup"] == {"inline_keyboard": []}
 
     # 4) Clique repetido em mensagem antiga/ja processada -> avisa e remove botoes
     calls.clear()
@@ -496,3 +508,68 @@ def test_http_endpoints_simulacao_deferred_e_lifespan(tmp_path: Path, monkeypatc
 
         bad_discover = live_client.post("/api/feeds/discover", json={"theme": "x"})
         assert bad_discover.status_code == 422
+
+
+def test_telegram_recibos_curtos_substituem_rascunho_longo(tmp_path: Path, monkeypatch) -> None:
+    import src.review.telegram_bot as tg_mod
+    from src.db.database import Database
+
+    db = Database(tmp_path / "receipts.db")
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+
+    long_marker = "PARAGRAFO_LONGO_DO_RASCUNHO_QUE_NAO_DEVE_PERMANECER"
+    long_url = "https://example.com/artigo-tecnico-extenso"
+    actions_cases = [
+        ("approve", "20261207-aprovar.md", 201, "✅ Publicado no LinkedIn (urn:li:ugcPost:777): 20261207-aprovar.md"),
+        ("defer", "20261207-adiar.md", 202, '⏳ Movido para "Decidir Depois" no painel: 20261207-adiar.md'),
+        ("reject", "20261207-reprovar.md", 203, "❌ Reprovado e excluído de output/: 20261207-reprovar.md"),
+    ]
+
+    monkeypatch.setattr(tg_mod, "publish_post", lambda body: "urn:li:ugcPost:777")
+
+    for action, fname, msg_id, expected_receipt in actions_cases:
+        md = out_dir / fname
+        md.write_text(
+            f"# Titulo {action}\n\n---\n\n{long_marker}\n\nSegundo paragrafo com link {long_url}\n\n#SegInfo #Linux",
+            encoding="utf-8",
+        )
+        db.upsert_article(f"https://example.com/{action}", f"Artigo {action}", source="RSS")
+        art = db.get_next_pending_article()
+        assert art is not None
+        db.save_post(art["id"], f"Titulo {action}", "Gancho", long_marker, "awaiting_telegram", True, str(md))
+        db.mark_article_status(art["id"], "processed")
+
+        calls: list[tuple[str, dict]] = []
+        monkeypatch.setattr(
+            tg_mod,
+            "_tg_call",
+            lambda client, token, method, payload, timeout_s=15.0, _calls=calls: _calls.append((method, payload))
+            or {"ok": True, "result": {}},
+        )
+
+        tg_mod._handle_callback(
+            None,
+            "123456:fake",
+            "8030083340",
+            {
+                "id": f"cb_{action}",
+                "data": f"{action}:{tg_mod.short_file_id(fname)}",
+                "message": {"message_id": msg_id, "chat": {"id": "8030083340"}},
+            },
+            out_dir,
+            db,
+            {fname},
+        )
+
+        edit_calls = [payload for method, payload in calls if method == "editMessageText"]
+        assert len(edit_calls) == 1
+        payload = edit_calls[0]
+        assert payload["chat_id"] == "8030083340"
+        assert payload["message_id"] == msg_id
+        assert payload["text"] == expected_receipt
+        assert "\n" not in payload["text"]
+        assert long_marker not in payload["text"]
+        assert long_url not in payload["text"]
+        assert payload["disable_web_page_preview"] is True
+        assert payload["reply_markup"] == {"inline_keyboard": []}
