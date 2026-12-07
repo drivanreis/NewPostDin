@@ -1,0 +1,48 @@
+<div align="center">
+  <img src="logo.jpg" alt="NewPostDin" width="120" style="border-radius: 16px;" />
+  <h1>NewPostDin</h1>
+  <p><strong>Curadoria automatizada de feeds RSS, redação técnica com Gemini, revisão via Telegram e publicação no LinkedIn.</strong></p>
+  <p>Painel editorial local em FastAPI com controle de estado, triagem assíncrona e arquitetura focada em segurança.</p>
+</div>
+
+---
+
+## Visão Geral
+
+O **NewPostDin** foi projetado para rodar de forma local e previsível, permitindo filtrar notícias técnicas, gerar rascunhos alinhados ao seu tom editorial e decidir o destino de cada publicação sem depender de filas bloqueantes.
+
+> **Fluxo principal:** Coleta e filtro de feeds RSS (`config/filters.yaml`) → Geração com Gemini (`config/editorial_voz.md`) → Revisão com 3 botões no Telegram ou triagem na aba **Decidir Depois** → Publicação no LinkedIn.
+
+---
+
+## Principais Recursos
+
+* **Dois Modos de Execução:**
+  * **Simulação / Pesquisa:** lê os feeds habilitados, aplica os filtros e retorna preview em memória sem chamar a API do Gemini, sem gravar arquivos em `output/` e sem alterar o banco SQLite.
+  * **Modo Real:** valida integrações, seleciona o próximo artigo elegível, gera o texto com Gemini, executa *preflight*, salva o rascunho em `output/`, registra no SQLite e envia ao Telegram de forma assíncrona.
+* **Listener Assíncrono do Telegram (`lifespan`):**
+  * Polling contínuo com `offset` persistido no SQLite para evitar reprocessamento de cliques antigos.
+  * Reconciliação de mensagens antigas/órfãs e remoção automática do teclado inline após o processamento.
+  * Três ações por rascunho: **Aprovar e Publicar**, **Decidir depois** e **Reprovar e Excluir**, com recibos curtos de 1 linha.
+* **Painel Web Local (`127.0.0.1:8000`):**
+  * Organizado em 5 abas: **Painel**, **Chaves (.env)**, **Fontes e Filtros**, **Decidir Depois** e **Tom Editorial**.
+  * Inclui descoberta de novos feeds RSS/Atom com validação de resposta e checagem de segurança.
+* **Segurança e Resiliência:**
+  * Proteção anti-SSRF na validação de URLs/feeds e prevenção de *path traversal* na manipulação de arquivos de rascunho.
+  * Scripts de instalação e execução para Windows (`instalar.bat`, `iniciar.bat`) e Linux (`instalar.sh`, `iniciar.sh`), além de suporte a Docker (`Dockerfile`, `docker-compose.yml`).
+
+---
+
+## Estrutura do Projeto
+
+```text
+NewPostDin/
+├── config/               # Regras de filtragem (filters.yaml), voz editorial e fontes
+├── src/                  # Aplicação FastAPI, pipeline, serviços, banco e integrações
+├── tests/                # Suíte de testes automatizados com pytest
+├── env.exemplo           # Modelo de variáveis de ambiente (nunca commitar o .env real)
+├── instalar.bat / .sh    # Configuração inicial de ambiente e dependências
+├── iniciar.bat / .sh     # Inicialização rápida da aplicação
+├── Dockerfile            # Build de imagem da aplicação
+├── docker-compose.yml    # Orquestração local via container
+└── logo.jpg              # Identidade visual do projeto e do painel web
