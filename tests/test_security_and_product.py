@@ -24,13 +24,16 @@ def test_bind_estrito_loopback() -> None:
 
 
 def test_headers_seguranca_e_rotas_principais() -> None:
-    for path in ("/", "/static/styles.css", "/static/app.js", "/api/health", "/api/dashboard"):
+    for path in ("/", "/static/styles.css", "/static/app.js", "/static/logo.jpg", "/api/health", "/api/dashboard"):
         resp = client.get(path)
         assert resp.status_code == 200
         assert resp.headers.get("x-content-type-options") == "nosniff"
         assert resp.headers.get("x-frame-options") == "DENY"
         assert resp.headers.get("referrer-policy") == "no-referrer"
         assert "script-src 'self'" in resp.headers.get("content-security-policy", "")
+    logo_resp = client.get("/static/logo.jpg")
+    assert logo_resp.headers.get("content-type", "").startswith("image/jpeg")
+    assert len(logo_resp.content) > 0
 
 
 def test_bloqueio_dns_rebinding_e_csrf_cross_origin() -> None:
@@ -198,7 +201,26 @@ def test_secret_masking_filter_httpx_url() -> None:
 
 def test_layout_painel_limpo_e_5_abas() -> None:
     html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
     assert "Status das APIs" not in html
+    assert '<link rel="icon" type="image/jpeg" href="/static/logo.jpg" />' in html
+    assert '<img src="/static/logo.jpg" alt="NewPostDin" class="brand-logo" />' in html
+    assert '<div class="brand-badge">NP</div>' not in html
+    assert ".brand-logo" in css
+    brand_logo_block = css.split(".brand-logo", 1)[1].split("}", 1)[0]
+    for prop in (
+        "width: 44px;",
+        "height: 44px;",
+        "min-width: 44px;",
+        "max-width: 44px;",
+        "min-height: 44px;",
+        "max-height: 44px;",
+        "object-fit: cover;",
+        "border-radius: 10px;",
+        "display: block;",
+        "flex-shrink: 0;",
+    ):
+        assert prop in brand_logo_block
     for tab_label in ("Painel", "Chaves (.env)", "Fontes e Filtros", "Decidir Depois", "Tom Editorial"):
         assert tab_label in html
 

@@ -62,16 +62,17 @@ code {
   gap: 12px;
 }
 
-.brand-badge {
-  width: 40px;
-  height: 40px;
+.brand-logo {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  object-fit: cover;
   border-radius: 10px;
-  background: linear-gradient(135deg, #2563eb, #0ea5e9);
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 1rem;
-  color: #fff;
+  display: block;
+  flex-shrink: 0;
 }
 
 .brand h1 {
