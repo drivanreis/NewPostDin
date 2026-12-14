@@ -1,15 +1,41 @@
 feeds:
-  - name: "Krebs on Security"
-    url: "https://krebsonsecurity.com/feed/"
-    category: "seginfo"
-    enabled: true
-
-  - name: "The Hacker News"
-    url: "https://feeds.feedburner.com/TheHackersNews"
-    category: "seginfo"
-    enabled: true
-
-  - name: "Schneier on Security"
-    url: "https://www.schneier.com/feed/atom/"
-    category: "seginfo"
-    enabled: true
+- name: Krebs on Security
+  url: https://krebsonsecurity.com/feed/
+  category: seginfo
+  enabled: true
+- name: The Hacker News
+  url: https://feeds.feedburner.com/TheHackersNews
+  category: seginfo
+  enabled: true
+- name: Schneier on Security
+  url: https://www.schneier.com/feed/atom/
+  category: seginfo
+  enabled: true
+- name: NewsPostDin
+  url: https://github.com/drivanreis/NewPostDin/releases.atom
+  category: seginfo
+  enabled: true
+- name: Olhar Digital - Notícias
+  url: https://olhardigital.com.br/noticias/feed/
+  category: Tecnologia
+  enabled: true
+- name: BleepingComputer
+  url: https://bleepingcomputer.com/feed/
+  category: seginfo
+  enabled: true
+- name: Dark Reading
+  url: https://darkreading.com/rss.xml
+  category: seginfo
+  enabled: true
+- name: Threatpost
+  url: https://threatpost.com/feed/
+  category: Cybersecurity
+  enabled: true
+- name: SecurityWeek
+  url: https://www.securityweek.com/feed/
+  category: Cybersecurity
+  enabled: true
+- name: Dark Reading
+  url: https://www.darkreading.com/rss.xml
+  category: Cybersecurity
+  enabled: true
