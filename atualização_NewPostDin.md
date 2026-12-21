@@ -163,3 +163,5 @@ Nenhuma issue foi marcada como pronta para merge ou fechada, pois testes e estad
 - `gh auth status`: token para `drivanreis` inválido. Comando para autenticar novamente: `gh auth login -h github.com`.
 - Além do token, esta sessão recebeu bloqueio de conexão HTTPS ao `api.github.com`; push, consulta e comentário de issue não foram confirmados.
 - Não houve deploy AWS nem endpoint HTTPS real disponível. Nenhum merge foi realizado ou alegado.
+
+Commit local desta rodada: `10d2a3e` (`feat: add AWS Telegram webhook deployment for #7`). Publicação e PR não concluídos; aguardar restauração de autenticação GitHub e conectividade HTTPS.
