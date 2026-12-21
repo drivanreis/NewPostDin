@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "newpostdin.db"
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_STATE_ROOT = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or _PROJECT_ROOT)
+DEFAULT_DB_PATH = _STATE_ROOT / "data" / "newpostdin.db"
 
 
 class Database:

@@ -1,0 +1,129 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: NewPostDin FastAPI, Telegram webhook and persistent state in S3.
+
+Parameters:
+  ArtifactBucket:
+    Type: String
+    Description: Existing private S3 bucket used for the Lambda package and state snapshots.
+  CodeObjectKey:
+    Type: String
+    Description: S3 object key containing the built Lambda package ZIP.
+  AdminUsername:
+    Type: String
+    Default: admin
+  AdminPassword:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Set a password with at least 16 characters before opening the panel.
+  SessionSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Set a random value with at least 32 characters.
+  TelegramWebhookSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9_-]{32,256}$'
+    Description: Telegram secret_token; leave empty only until first manual configuration.
+
+Resources:
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: NewPostDinStateAndAsyncWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-app:*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}'
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ArtifactBucket}/newpostdin/state/*'
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-app'
+
+  AppLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-app'
+      RetentionInDays: 14
+
+  ServerlessHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: '$default'
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20
+        ThrottlingRateLimit: 10
+
+  AppFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: AppLogGroup
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-app'
+      Runtime: python3.12
+      Handler: src.lambda_handler.handler
+      CodeUri:
+        Bucket: !Ref ArtifactBucket
+        Key: !Ref CodeObjectKey
+      Role: !GetAtt AppRole.Arn
+      Timeout: 900
+      MemorySize: 1024
+      ReservedConcurrentExecutions: 1
+      Environment:
+        Variables:
+          NEWPOSTDIN_STATE_DIR: /tmp/newpostdin
+          NEWPOSTDIN_STATE_BUCKET: !Ref ArtifactBucket
+          APP_REQUIRE_AUTH: '1'
+          APP_ADMIN_USERNAME: !Ref AdminUsername
+          APP_ADMIN_PASSWORD: !Ref AdminPassword
+          APP_SESSION_SECRET: !Ref SessionSecret
+          APP_ALLOWED_HOSTS: !Sub '${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+          APP_ALLOWED_ORIGINS: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+          TELEGRAM_MODE: webhook
+          TELEGRAM_WEBHOOK_SECRET: !Ref TelegramWebhookSecret
+          TELEGRAM_WEBHOOK_URL: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/telegram/webhook'
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ServerlessHttpApi
+            Path: /{proxy+}
+            Method: ANY
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ServerlessHttpApi
+            Path: /
+            Method: ANY
+
+Outputs:
+  ApiEndpoint:
+    Description: Public HTTPS endpoint for the NewPostDin panel and Telegram webhook.
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  TelegramWebhookEndpoint:
+    Description: Configure this URL as the Telegram webhook after setting the secret.
+    Value: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/telegram/webhook'

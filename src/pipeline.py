@@ -56,8 +56,9 @@ from src.validators.preflight import (
 logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-FEEDS_PATH = ROOT_DIR / "config" / "feeds.yaml"
-OUTPUT_DIR = ROOT_DIR / "output"
+STATE_DIR = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or ROOT_DIR)
+FEEDS_PATH = STATE_DIR / "config" / "feeds.yaml"
+OUTPUT_DIR = STATE_DIR / "output"
 
 
 def load_feeds(feeds_path: Path = FEEDS_PATH) -> list[dict[str, str]]:

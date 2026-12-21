@@ -1,0 +1,165 @@
+Atualizações NewPostDin v2 — Plano Mestre & Esteira de Microações
+
+Regra de Operação: Este arquivo vive na raiz do repositório (atualizações_NewPostDim.md) e funciona como o painel central de controle do Codex. Nenhuma issue é considerada concluída sem que todas as suas microações estejam marcadas [x], o código validado, o PR mesclado na main e a issue atualizada/fechada no GitHub.
+
+1. Diretrizes Obrigatórias de Infraestrutura e Ambiente
+
+Conta AWS: NewPostDin-v2 (ID: 773636830933) — Região obrigatória: us-east-1.
+
+Stack Permitida (100% Serverless / Free Tier):
+
+AWS Lambda
+
+API Gateway (HTTP API) ou Lambda Function URL
+
+Amazon DynamoDB
+
+Amazon S3
+
+CloudFront
+
+AWS Amplify Hosting
+
+Stack Proibida (Custo Fixo / Pago):
+
+EC2, RDS, Aurora, ECS/EKS, NAT Gateway, Elastic IP, Load Balancers e Lambdas dentro de VPC.
+
+Telas e Sessões:
+
+Tela 1: VS Code + Chrome dr.ivanreis (GitHub + WhatsApp Web) + Chrome dr.ivanreis.aws (Console AWS).
+
+Tela 2: Reservada ao usuário (não interagir nem roubar foco).
+
+Segurança: Ler .env apenas para execução local; nunca gravar tokens, senhas ou chaves neste .md, em comentários de issues, PRs ou commits.
+
+2. Protocolo de Execução por Microação (Loop da Esteira)
+
+Para cada Issue (ordenada por dependência técnica):
+
+Preparar Branch: Criar/usar feat/issue-<NUMERO>-<slug> a partir da main atualizada.
+
+Executar Microação (1 por vez):
+
+Implementar a alteração atômica (código, recurso serverless AWS ou teste).
+
+Validar localmente (lint, build e testes automatizados).
+
+Marcar [x] na microação correspondente neste arquivo (atualizações_NewPostDim.md) registrando o hash do commit ou evidência.
+
+Fazer commit semântico (feat:, fix:, chore:, docs:) referenciando #<NUMERO>.
+
+Atualizar a Issue no GitHub:
+
+A cada bloco de microações concluído (ou ao fim de cada tarefa), postar comentário de progresso na Issue #<NUMERO> listando o que foi entregue.
+
+Pull Request, Merge e Fechamento:
+
+Quando todas as microações da Issue estiverem [x], abrir PR para main com Closes #<NUMERO> na descrição.
+
+Validar checks/build, realizar o merge do PR e confirmar o fechamento automático da Issue #<NUMERO>.
+
+Enviar resumo da entrega no WhatsApp (Tela 1).
+
+3. Mapa Geral de Issues (Ordem de Execução)
+
+Instrução para o Codex: Preencher esta tabela automaticamente na Etapa 0 após ler todas as issues abertas no GitHub.
+
+Ordem
+
+Issue
+
+Título
+
+Branch
+
+Status
+
+PR
+
+
+01 | #1 | Containerização segura da aplicação com Docker | feat/issue-1-docker | Pendente | —
+02 | #6 | Comunicação assíncrona e resiliência entre Bot Telegram e FastAPI | feat/issue-6-async-resilience | Pendente | —
+03 | #5 | Criar um novo botão no bot (Solicitar News) | feat/issue-5-request-news | Pendente | —
+04 | #7 | Arquitetura de deploy na AWS (Webhook Telegram) e GitHub Pages | feat/issue-7-aws-webhook | Pendente | —
+05 | #4 | Normalização de URLs, deduplicação e higiene de feeds | feat/issue-4-data-quality | Pendente | —
+06 | #2 | Motor de Ranking e Pontuação de Viralidade | feat/issue-2-viral-ranking | Pendente | —
+07 | #3 | Arquitetura Multi-Plataforma de Publicação | feat/issue-3-publisher-strategy | Pendente | —
+08 | #8 | Setup Manual de Credenciais e Validação | codex/issue-8-publisher-credentials | Em andamento (alterações locais presentes) | —
+09 | #9 | Nova Guia Rede Social e gestão de credenciais | feat/issue-9-social-tab | Pendente (alterações locais relacionadas) | —
+10 | #11 | Remover URLs do rodapé no X.com | feat/issue-11-x-source-links | Pendente | —
+11 | #10 | Ajusta API do X.com / OAuth 2.0 | feat/issue-10-x-oauth | Depende do endpoint HTTPS AWS | —
+12 | #12 | Login, RBAC multiusuário e migração de credenciais | feat/issue-12-auth-multitenant | Pendente | —
+
+
+4. Backlog Detalhado de Microações
+
+Instrução para o Codex: Replicar o bloco abaixo para cada issue aberta, quebrando em Tarefas e Microações atômicas antes de escrever código.
+
+Issue #<NUMERO> — <Título da Issue>
+
+Objetivo: <Resumo técnico do critério de aceite>
+
+Branch: feat/issue-<NUMERO>-<slug>
+
+Status Geral: [ ] Em andamento | [ ] PR Aberto | [ ] Mergeado e Fechado
+
+Tarefa 1: <Nome da Tarefa Técnica>
+
+[ ] Microação 1.1: <Ação atômica 1 — ex: Criar schema/tabela DynamoDB ou handler Lambda>
+
+[ ] Microação 1.2: <Ação atômica 2 — ex: Implementar regra de negócio e tratamento de erros>
+
+[ ] Microação 1.3: <Ação atômica 3 — ex: Criar/rodar testes unitários e validar build>
+
+[ ] Microação 1.4: <Commitar alterações e comentar progresso na Issue #<NUMERO>>
+
+Tarefa 2: <Integração, Deploy Serverless & Encerramento>
+
+[ ] Microação 2.1: <Provisionar/atualizar recurso serverless em us-east-1 (sem custos fixos)>
+
+[ ] Microação 2.2: <Testar fluxo ponta a ponta e atualizar documentação/variáveis de exemplo>
+
+[ ] Microação 2.3: <Abrir PR com "Closes #<NUMERO>", validar e executar merge na main>
+
+[ ] Microação 2.4: <Confirmar fechamento da Issue #<NUMERO> e enviar resumo no WhatsApp>
+
+5. Diário de Bordo e Bloqueios (Log Contínuo)
+
+[INÍCIO] Arquivo atualizações_NewPostDim.md criado como fonte única de verdade da esteira autônoma v2.
+
+(O Codex deve registrar aqui data/hora, issue concluída, link do PR mergeado ou eventual bloqueio após 3 tentativas falhas).
+## Rodada de execução — 2026-12-21
+
+### Auditoria da branch `feat/issue-7-aws-webhook`
+
+- Foram auditados os arquivos modificados e novos da branch. O arquivo não versionado `env falso.txt` continha exemplos de valores mascarados, não credenciais ativas; foi removido.
+- `git diff --check`: aprovado.
+- Busca por atribuições de credenciais encontrou somente placeholders em `env.exemplo` e usos de variáveis no código. Nenhum segredo real será incluído no commit.
+- Suíte: não executada. `python -m pytest -q` não inicia porque o alias da Microsoft Store não tem runtime; `.venv\Scripts\python.exe` aponta para `C:\Users\eu\Documents\GitHub\MonitCamV2\.python\python.exe`, inexistente. `uv run --offline pytest -q` não conseguiu abrir `C:\Users\eu\AppData\Local\uv\cache\.lock` (Acesso negado).
+
+### Status das 12 issues
+
+Os estados remotos não puderam ser consultados nesta rodada: `gh auth status` mostra token inválido e `gh` não alcançou `api.github.com` (conexão HTTPS bloqueada). Os rótulos abaixo descrevem somente evidência local, não status atualizado no GitHub.
+
+| Issue | Estado local observado | Dependência / próxima ação |
+|---|---|---|
+| #1 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #2 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #3 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #4 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #5 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #6 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #7 | Implementação local de webhook e artefatos de deploy; aguardando validação, PR e HTTPS AWS real | Testes indisponíveis; falta endpoint HTTPS implantado; publicação GitHub bloqueada por rede/token |
+| #8 | Plano anterior registra alterações locais em andamento; não foi possível confirmar escopo nesta branch | Credenciais reais e validação autenticada pendentes |
+| #9 | Há alterações locais de credenciais/testes no painel nesta branch; atribuição de issue não confirmada | Remoto não verificado; revisar e separar do escopo #7 antes de PR dedicado |
+| #10 | Sem alterações desta issue nesta rodada | Depende de endpoint HTTPS AWS real e credenciais OAuth do X |
+| #11 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+| #12 | Sem alterações desta issue nesta rodada | Remoto não verificado |
+
+Nenhuma issue foi marcada como pronta para merge ou fechada, pois testes e estados/checks remotos não puderam ser verificados. As issues #8 e #10 têm dependências explícitas de credenciais; #7 e #10 dependem de endpoint HTTPS/AWS real para validação de integração. Não foi iniciada outra issue: a base atualizada depende de publicação/consulta remota, indisponível nesta sessão.
+
+### Bloqueios de publicação
+
+- `gh auth status`: token para `drivanreis` inválido. Comando para autenticar novamente: `gh auth login -h github.com`.
+- Além do token, esta sessão recebeu bloqueio de conexão HTTPS ao `api.github.com`; push, consulta e comentário de issue não foram confirmados.
+- Não houve deploy AWS nem endpoint HTTPS real disponível. Nenhum merge foi realizado ou alegado.

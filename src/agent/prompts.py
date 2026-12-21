@@ -6,12 +6,13 @@ Portado de `apps/api/src/ia.ts`.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from pydantic import BaseModel, Field, model_validator
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SKILL_PATH = Path(__file__).resolve().parents[2] / "config" / "editorial_voz.md"
+DEFAULT_SKILL_PATH = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or Path(__file__).resolve().parents[2]) / "config" / "editorial_voz.md"
 LIMITE_CARACTERES_POST = 3_000
 
 

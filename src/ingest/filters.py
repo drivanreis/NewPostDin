@@ -13,7 +13,8 @@ import yaml
 from pydantic import BaseModel, Field
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-FILTERS_PATH = ROOT_DIR / "config" / "filters.yaml"
+STATE_DIR = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or ROOT_DIR)
+FILTERS_PATH = STATE_DIR / "config" / "filters.yaml"
 
 DEFAULT_WHITELIST: list[str] = [
     "seguranca da informacao",

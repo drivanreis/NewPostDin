@@ -40,6 +40,7 @@ ENV/
 *.egg-info/
 dist/
 build/
+.aws-build/
 
 # ==========================================
 # Docker (overrides locais)
