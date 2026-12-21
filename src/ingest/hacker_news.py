@@ -13,7 +13,7 @@ import httpx
 
 HN_API_BASE = "https://hacker-news.firebaseio.com/v0"
 HN_STORY_LIMIT = 30
-HN_TIMEOUT_SECONDS = 3.0
+HN_TIMEOUT_SECONDS = 2.0
 HN_FETCH_WORKERS = 6
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def fetch_hn_stories(
     client: httpx.Client | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch a bounded slice of top stories; individual unavailable items are skipped."""
-    safe_limit = max(0, min(int(limit), 50))
+    safe_limit = max(0, min(int(limit), HN_STORY_LIMIT))
     if safe_limit == 0:
         return []
     owns_client = client is None
@@ -37,7 +37,7 @@ def fetch_hn_stories(
             return []
         valid_ids = [item_id for item_id in item_ids[:safe_limit] if isinstance(item_id, int) and item_id > 0]
 
-        def fetch_story(item_id: int) -> dict[str, Any] | None:
+        def fetch_story(item_id: int) -> tuple[dict[str, Any] | None, str | None]:
             try:
                 if owns_client:
                     with httpx.Client(timeout=HN_TIMEOUT_SECONDS, follow_redirects=False) as story_client:
@@ -47,8 +47,11 @@ def fetch_hn_stories(
                 item_response.raise_for_status()
                 item = item_response.json()
             except (httpx.HTTPError, ValueError) as exc:
-                logger.debug("Skipping unavailable Hacker News item %s: %s", item_id, exc)
-                return None
+                if isinstance(exc, httpx.HTTPStatusError):
+                    error = f"HTTP {exc.response.status_code}"
+                else:
+                    error = type(exc).__name__
+                return None, error
             if (
                 isinstance(item, dict)
                 and item.get("type") == "story"
@@ -56,15 +59,23 @@ def fetch_hn_stories(
                 and not item.get("dead")
                 and isinstance(item.get("title"), str)
             ):
-                return item
-            return None
+                return item, None
+            return None, None
 
         if owns_client:
             with ThreadPoolExecutor(max_workers=HN_FETCH_WORKERS) as executor:
                 fetched = list(executor.map(fetch_story, valid_ids))
         else:
             fetched = [fetch_story(item_id) for item_id in valid_ids]
-        stories = [story for story in fetched if story is not None]
+        stories = [story for story, _error in fetched if story is not None]
+        failures = [error for _story, error in fetched if error]
+        if failures:
+            logger.warning(
+                "Hacker News: skipped %d of %d item details after errors (%s).",
+                len(failures),
+                len(valid_ids),
+                ", ".join(sorted(set(failures))),
+            )
         return stories
     finally:
         if owns_client:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -154,7 +155,10 @@ class Database:
         signals: dict[str, Any] | None = None,
     ) -> None:
         """Persists a bounded score and compact, non-content engagement signals."""
-        safe_score = max(0.0, min(100.0, float(score)))
+        numeric_score = float(score)
+        if not math.isfinite(numeric_score):
+            raise ValueError("viral_score deve ser um número finito")
+        safe_score = max(0.0, min(100.0, numeric_score))
         signals_json = json.dumps(signals or {}, ensure_ascii=False, separators=(",", ":"))
         updated_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
@@ -278,7 +282,7 @@ class Database:
                 return None
             row = conn.execute(
                 """
-                SELECT p.*, a.viral_score, a.viral_signals_json
+                SELECT p.*, a.status AS article_status, a.viral_score, a.viral_signals_json
                 FROM posts p
                 LEFT JOIN articles a ON a.id = p.article_id
                 WHERE p.id = ?

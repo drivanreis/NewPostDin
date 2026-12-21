@@ -631,7 +631,7 @@ def test_review_pending_posts_sends_top_n_by_score(tmp_path: Path, monkeypatch) 
 
     output = tmp_path / "output"
     output.mkdir()
-    for name in ("low", "high", "middle", "deferred"):
+    for name in ("low", "high", "middle", "deferred", "article-published"):
         (output / f"{name}.md").write_text(f"# {name}\n\n---\n\nPost.", encoding="utf-8")
 
     scores = {
@@ -639,12 +639,21 @@ def test_review_pending_posts_sends_top_n_by_score(tmp_path: Path, monkeypatch) 
         "high.md": (90.0, 2, "ready"),
         "middle.md": (50.0, 3, "ready"),
         "deferred.md": (100.0, 4, "deferred"),
+        "article-published.md": (110.0, 5, "ready", "published"),
     }
 
     class FakeDatabase:
         def get_post_by_filename(self, filename):
-            score, post_id, status = scores[filename]
-            return {"id": post_id, "viral_score": score, "viral_signals_json": "{}", "status": status}
+            values = scores[filename]
+            score, post_id, status = values[:3]
+            article_status = values[3] if len(values) > 3 else "processed"
+            return {
+                "id": post_id,
+                "viral_score": score,
+                "viral_signals_json": "{}",
+                "status": status,
+                "article_status": article_status,
+            }
 
     sent: list[str] = []
     monkeypatch.setenv("TOP_N_PER_CYCLE", "2")
@@ -680,3 +689,14 @@ def test_telegram_card_ignores_nonfinite_score_and_malformed_hn_values(tmp_path:
     )
 
     assert "Relevância" not in sent[0]["text"]
+
+    tg_mod._send_for_review(
+        None,
+        "token",
+        "chat",
+        md_path,
+        viral_score=76.5,
+        viral_signals_json='{"hn_item_id":77,"hn_score":"bad","hn_comments":null}',
+    )
+
+    assert sent[1]["text"].startswith("📊 Relevância: 76.5/100 • HN 0 pontos, 0 comentários")

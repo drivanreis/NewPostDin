@@ -5,6 +5,7 @@ import sqlite3
 import json
 
 import httpx
+import pytest
 from src.db.database import Database
 from src.ingest.hacker_news import fetch_hn_stories, match_hn_story
 from src.ingest.rss_fetcher import FeedItem, FeedResult
@@ -71,6 +72,32 @@ def test_database_persists_score_and_orders_pending_articles(tmp_path) -> None:
     assert ranked[0]["viral_score"] == 81.25
     assert json.loads(ranked[0]["viral_signals_json"]) == {"hn_score": 40, "hn_comments": 8}
     assert ranked[0]["viral_score_updated_at"]
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
+def test_database_rejects_nonfinite_viral_score(tmp_path, score) -> None:
+    db = Database(tmp_path / "finite.db")
+    db.upsert_article("https://example.com/finite", "Finite score")
+    article = db.list_articles()[0]
+
+    with pytest.raises(ValueError, match="finito"):
+        db.set_article_viral_score(article["id"], score)
+
+
+def test_post_filename_lookup_exposes_article_status(tmp_path) -> None:
+    db = Database(tmp_path / "article-status.db")
+    db.upsert_article("https://example.com/status", "Status article")
+    article = db.get_next_pending_article()
+    assert article is not None
+    output = tmp_path / "status.md"
+    output.write_text("post", encoding="utf-8")
+    db.save_post(article["id"], "Status", "Gancho", "Corpo", "ready", True, str(output))
+    db.mark_article_status(article["id"], "published")
+
+    post = db.get_post_by_filename(output.name)
+
+    assert post is not None
+    assert post["article_status"] == "published"
 
 
 def test_database_migrates_existing_articles_table(tmp_path) -> None:

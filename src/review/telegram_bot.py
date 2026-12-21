@@ -528,7 +528,10 @@ def review_pending_posts(output_dir: Path = DEFAULT_OUTPUT_DIR, db: Database | N
         if not path.is_file():
             continue
         row = database.get_post_by_filename(path.name)
-        if row and row.get("status") in {"awaiting_telegram", "deferred", "published", "rejected"}:
+        if row and (
+            row.get("status") in {"awaiting_telegram", "deferred", "published", "rejected"}
+            or row.get("article_status") in {"published", "rejected"}
+        ):
             continue
         score = _row_viral_score(row) or 0.0
         ranked_files.append((score, int(row.get("id") or 0) if row else 0, path, row))

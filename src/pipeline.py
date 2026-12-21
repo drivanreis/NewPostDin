@@ -449,7 +449,7 @@ def run_pipeline(
     wait_review: bool = False,
     send_telegram: bool = True,
     top_n: int | None = None,
-) -> Path | None:
+) -> list[Path] | None:
     """Processa e envia até Top N artigos pendentes em ordem de relevância."""
     if dry_run:
         run_simulation_preview()
@@ -459,11 +459,15 @@ def run_pipeline(
     db = Database()
     step_1_ingest(db)
 
+    raw_top_n = top_n if top_n is not None else os.getenv("TOP_N_PER_CYCLE", "3")
     try:
-        configured_top_n = top_n if top_n is not None else int(os.getenv("TOP_N_PER_CYCLE", "3"))
-    except ValueError:
+        configured_top_n = int(raw_top_n)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("TOP_N_PER_CYCLE=%r inválido; usando padrão 3.", raw_top_n)
         configured_top_n = 3
     cycle_limit = max(1, min(20, int(configured_top_n)))
+    if cycle_limit != int(configured_top_n):
+        logger.warning("TOP_N_PER_CYCLE=%s foi limitado para %d.", configured_top_n, cycle_limit)
     out_files: list[Path] = []
     for _ in range(cycle_limit):
         article: ExtractedArticle | None = None
@@ -507,7 +511,7 @@ def run_pipeline(
             msg_id, _ = send_post_for_async_review(out_file, db=db)
             logger.info("Passo 6 concluído: rascunho enviado ao Telegram (msg_id=%d).", msg_id)
     logger.info("Ciclo concluído: %d de até %d posts gerados.", len(out_files), cycle_limit)
-    return out_files[0] if out_files else None
+    return out_files
 
 
 def main() -> None:
@@ -549,10 +553,14 @@ def main() -> None:
         logger.error("Erro fatal durante execução do pipeline: %s", exc)
         sys.exit(1)
 
-    if out and out.exists():
-        print(f"Post salvo em: {out}")
-    elif out:
-        print(f"Post revisado e concluído via Telegram: {out.name}")
+    if out:
+        existing = [path for path in out if path.exists()]
+        if existing:
+            print(f"{len(existing)} post(s) gerado(s):")
+            for path in existing:
+                print(f"- {path}")
+        else:
+            print(f"{len(out)} post(s) revisado(s) e enviado(s) via Telegram.")
     else:
         print("Nenhum artigo pendente encontrado.")
 
