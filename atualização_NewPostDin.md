@@ -217,3 +217,10 @@ Próxima issue escolhida: #1, containerização segura, sem dependência externa
 - Autenticação AWS: Chrome da conta AWS `dr.ivanreis.aws@gmail.com` mostrou compartilhamento concluído, mas o shell desta execução continua sem perfil/credenciais e `sts get-caller-identity` retorna `NoCredentials`; não foi criado recurso AWS nem obtido endpoint HTTPS. O diretório `C:\Users\eu\.aws` não está acessível ao shell isolado. Para confirmar no PowerShell normal do Windows: `aws login --profile default --region us-east-1`, depois `aws sts get-caller-identity --profile default --region us-east-1`.
 - PR #13 e estados remotos de issues: sem nova consulta concluída nesta continuação; usar somente a evidência anterior nesta página, sem inferir merge ou checks novos.
 - Bloqueio restante para produção: validar o desenho de concorrência/estado antes do deploy. Com o desenho atual, o worker pode indisponibilizar painel e webhook durante até 900 segundos; separar Lambdas exige resolver serialização/idempotência do estado antes de permitir escrita concorrente no bucket S3.
+
+### Evidência após o push #7 — 2026-12-21
+
+- Commit `ec961b6c901b10acc6d3dd1797ee65133eb5fe47` publicado em `origin/feat/issue-7-aws-webhook`.
+- Consulta GitHub: PR #13 OPEN, não draft, sem reviews e `statusCheckRollup=[]`; merge não realizado.
+- Consulta GitHub: issues #1–#12 OPEN; nenhuma foi fechada nesta rodada.
+- O Chrome confirmou o compartilhamento de credenciais AWS, mas a execução isolada do CLI ainda retornou `NoCredentials`. Confirmar identidade no PowerShell normal antes de qualquer chamada AWS de escrita.
