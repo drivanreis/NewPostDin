@@ -167,3 +167,9 @@ Nenhuma issue foi marcada como pronta para merge ou fechada, pois testes e estad
 Commit local desta rodada: `10d2a3e` (`feat: add AWS Telegram webhook deployment for #7`). Publicação e PR não concluídos; aguardar restauração de autenticação GitHub e conectividade HTTPS.
 
 Atualização pós-commit: o push de `feat/issue-7-aws-webhook` para `origin` foi concluído com sucesso. A branch está publicada; não foi aberto PR porque `gh auth status` continua inválido. As issues não foram comentadas por falta de autenticação GitHub.
+
+### Fechamento da rodada
+
+- PR #13 aberto contra `main` para a issue #7: https://github.com/drivanreis/NewPostDin/pull/13 (estado observado: OPEN).
+- Comentário de progresso enviado à issue #7: https://github.com/drivanreis/NewPostDin/issues/7#issuecomment-7923050233.
+- #7 está em revisão de PR, ainda sem merge/fechamento. #8 segue dependente de credenciais. #10 segue dependente de credenciais OAuth e endpoint HTTPS AWS. As demais issues seguem sem mudança local nesta rodada e com status remoto não verificado.
