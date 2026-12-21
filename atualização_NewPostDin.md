@@ -165,3 +165,5 @@ Nenhuma issue foi marcada como pronta para merge ou fechada, pois testes e estad
 - Não houve deploy AWS nem endpoint HTTPS real disponível. Nenhum merge foi realizado ou alegado.
 
 Commit local desta rodada: `10d2a3e` (`feat: add AWS Telegram webhook deployment for #7`). Publicação e PR não concluídos; aguardar restauração de autenticação GitHub e conectividade HTTPS.
+
+Atualização pós-commit: o push de `feat/issue-7-aws-webhook` para `origin` foi concluído com sucesso. A branch está publicada; não foi aberto PR porque `gh auth status` continua inválido. As issues não foram comentadas por falta de autenticação GitHub.
