@@ -42,7 +42,9 @@ from src.agent.prompts import (
 )
 from src.db.database import Database
 from src.ingest.filters import evaluate_article_filter
+from src.ingest.hacker_news import fetch_hn_stories, match_hn_story
 from src.ingest.rss_fetcher import ExtractedArticle, FetchError, extract_url, fetch_feed_with_cache
+from src.ingest.viral_ranking import calculate_viral_score
 from src.review.telegram_bot import review_post_file, send_post_for_async_review
 from src.validators.estilo import alertas_para_pedido, detectar_generico
 from src.validators.preflight import (
@@ -66,7 +68,12 @@ def load_feeds(feeds_path: Path = FEEDS_PATH) -> list[dict[str, str]]:
     return [f for f in data.get("feeds", []) if f.get("enabled", True)]
 
 
-def step_1_ingest(db: Database, feeds_path: Path = FEEDS_PATH) -> int:
+def step_1_ingest(
+    db: Database,
+    feeds_path: Path = FEEDS_PATH,
+    *,
+    engagement_fetcher=fetch_hn_stories,
+) -> int:
     """Passo 1: ingere feeds RSS habilitados e salva URLs inéditas no SQLite."""
     feeds = load_feeds(feeds_path)
     logger.info("Passo 1: carregado(s) %d feed(s) habilitado(s) de %s.", len(feeds), feeds_path)
@@ -88,6 +95,23 @@ def step_1_ingest(db: Database, feeds_path: Path = FEEDS_PATH) -> int:
                 published_at=item.published_at,
             ):
                 novos += 1
+    articles = db.list_articles(limit=200)
+    if articles:
+        try:
+            hn_stories = engagement_fetcher()
+        except Exception as exc:
+            logger.warning("Falha ao buscar sinais públicos do Hacker News: %s", exc)
+            hn_stories = []
+        for article in articles:
+            story = match_hn_story(article, hn_stories)
+            signals = {
+                "provider": "hacker_news",
+                "hn_item_id": story.get("id") if story else None,
+                "hn_score": max(0, int(story.get("score", 0) or 0)) if story else 0,
+                "hn_comments": max(0, int(story.get("descendants", 0) or 0)) if story else 0,
+            }
+            score = calculate_viral_score({**article, **signals})
+            db.set_article_viral_score(int(article["id"]), score, signals)
     logger.info("Passo 1 concluído: %d item(ns) lido(s), %d artigo(s) inédito(s) gravado(s) no SQLite.", total_itens, novos)
     return novos
 
