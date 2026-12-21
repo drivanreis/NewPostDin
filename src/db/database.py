@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +40,9 @@ class Database:
                     source TEXT NOT NULL DEFAULT '',
                     summary TEXT NOT NULL DEFAULT '',
                     published_at TEXT NOT NULL DEFAULT '',
+                    viral_score REAL NOT NULL DEFAULT 0,
+                    viral_signals_json TEXT NOT NULL DEFAULT '{}',
+                    viral_score_updated_at TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'pending',
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
@@ -72,6 +78,20 @@ class Database:
                 conn.execute(
                     "ALTER TABLE posts ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT ''"
                 )
+            article_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(articles)").fetchall()
+            }
+            if "viral_score" not in article_cols:
+                conn.execute("ALTER TABLE articles ADD COLUMN viral_score REAL NOT NULL DEFAULT 0")
+            if "viral_signals_json" not in article_cols:
+                conn.execute(
+                    "ALTER TABLE articles ADD COLUMN viral_signals_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "viral_score_updated_at" not in article_cols:
+                conn.execute(
+                    "ALTER TABLE articles ADD COLUMN viral_score_updated_at TEXT NOT NULL DEFAULT ''"
+                )
 
     @staticmethod
     def _hash_url(url: str) -> str:
@@ -99,12 +119,26 @@ class Database:
             return cur.rowcount == 1
 
     def get_next_pending_article(self) -> dict[str, Any] | None:
-        """Retorna o artigo pendente mais recente."""
+        """Retorna o artigo pendente com maior relevância; ID desempata."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM articles WHERE status = 'pending' ORDER BY id DESC LIMIT 1"
+                "SELECT * FROM articles WHERE status = 'pending' ORDER BY viral_score DESC, id DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
+
+    def list_pending_articles_for_scoring(self) -> list[dict[str, Any]]:
+        """Lista todos os artigos pendentes com resumo para atualização do ranking."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, url, title, summary, published_at, created_at,
+                       viral_score, viral_signals_json
+                FROM articles
+                WHERE status = 'pending'
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def mark_article_status(self, article_id: int, status: str) -> None:
         """Atualiza o status de processamento de um artigo."""
@@ -112,6 +146,29 @@ class Database:
             conn.execute(
                 "UPDATE articles SET status = ? WHERE id = ?",
                 (status, article_id),
+            )
+
+    def set_article_viral_score(
+        self,
+        article_id: int,
+        score: float,
+        signals: dict[str, Any] | None = None,
+    ) -> None:
+        """Persists a bounded score and compact, non-content engagement signals."""
+        numeric_score = float(score)
+        if not math.isfinite(numeric_score):
+            raise ValueError("viral_score deve ser um número finito")
+        safe_score = max(0.0, min(100.0, numeric_score))
+        signals_json = json.dumps(signals or {}, ensure_ascii=False, separators=(",", ":"))
+        updated_at = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE articles
+                SET viral_score = ?, viral_signals_json = ?, viral_score_updated_at = ?
+                WHERE id = ?
+                """,
+                (safe_score, signals_json, updated_at, int(article_id)),
             )
 
     def save_post(
@@ -224,7 +281,12 @@ class Database:
             if match is None:
                 return None
             row = conn.execute(
-                "SELECT * FROM posts WHERE id = ?",
+                """
+                SELECT p.*, a.status AS article_status, a.viral_score, a.viral_signals_json
+                FROM posts p
+                LEFT JOIN articles a ON a.id = p.article_id
+                WHERE p.id = ?
+                """,
                 (int(match["id"]),),
             ).fetchone()
             return dict(row) if row else None
@@ -491,9 +553,10 @@ class Database:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, url, title, source, published_at, status, created_at
+                SELECT id, url, title, source, summary, published_at, status, created_at,
+                       viral_score, viral_signals_json, viral_score_updated_at
                 FROM articles
-                ORDER BY id DESC
+                ORDER BY viral_score DESC, id DESC
                 LIMIT ?
                 """,
                 (safe_limit,),

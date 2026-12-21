@@ -1334,11 +1334,13 @@ class PipelineManager:
         web_logger.info("Iniciando Modo 2 (Real + envio assíncrono ao Telegram)...")
         try:
             load_dotenv(dotenv_path=ENV_PATH, override=True)
-            out = run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
+            out_files = run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
             ms = int((time.perf_counter() - started) * 1000)
-            if out and out.exists():
-                msg = f"Rascunho gerado ({out.name}) e enviado ao Telegram ({ms} ms). Aguardando sua decisão."
-                out_name = out.name
+            existing = [path for path in (out_files or []) if path.exists()]
+            if existing:
+                names = ", ".join(path.name for path in existing)
+                msg = f"{len(existing)} rascunho(s) gerado(s) ({names}) e enviado(s) ao Telegram ({ms} ms). Aguardando sua decisão."
+                out_name = existing[0].name
             else:
                 msg = f"Nenhum artigo pendente elegível encontrado nos feeds ({ms} ms)."
                 out_name = None

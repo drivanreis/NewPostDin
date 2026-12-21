@@ -189,7 +189,7 @@ function renderDashboardData(data) {
 
   const tbodyArticles = document.getElementById("tbody-articles");
   if (!data.articles || data.articles.length === 0) {
-    tbodyArticles.innerHTML = '<tr><td colspan="5" class="muted">Nenhum artigo ingerido no SQLite ainda.</td></tr>';
+    tbodyArticles.innerHTML = '<tr><td colspan="6" class="muted">Nenhum artigo ingerido no SQLite ainda.</td></tr>';
   } else {
     tbodyArticles.innerHTML = data.articles
       .map((a) => {
@@ -197,10 +197,21 @@ function renderDashboardData(data) {
         const titleCell = safeUrl
           ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="color: var(--text)">${escapeHtml(a.title)}</a>`
           : escapeHtml(a.title);
+        const viralScore = Number(a.viral_score);
+        const scoreLabel = Number.isFinite(viralScore) ? viralScore.toFixed(1) : "0.0";
+        const signals = (() => {
+          try { return JSON.parse(a.viral_signals_json || "{}"); } catch { return {}; }
+        })();
+        const hnScore = Math.max(0, Number(signals.hn_score) || 0);
+        const hnComments = Math.max(0, Number(signals.hn_comments) || 0);
+        const scoreTitle = signals.hn_item_id
+          ? `Hacker News: ${hnScore} pontos, ${hnComments} comentários`
+          : "Sem match no Hacker News";
         return `<tr>
         <td class="mono-meta">#${escapeHtml(a.id)}</td>
         <td>${titleCell}</td>
         <td>${escapeHtml(a.source || "—")}</td>
+        <td title="${escapeHtml(scoreTitle)}"><span class="badge badge-neutral">${scoreLabel}/100</span></td>
         <td><span class="badge badge-neutral">${escapeHtml(a.status)}</span></td>
         <td class="mono-meta">${escapeHtml(a.created_at)}</td>
       </tr>`;
