@@ -173,3 +173,38 @@ Atualização pós-commit: o push de `feat/issue-7-aws-webhook` para `origin` fo
 - PR #13 aberto contra `main` para a issue #7: https://github.com/drivanreis/NewPostDin/pull/13 (estado observado: OPEN).
 - Comentário de progresso enviado à issue #7: https://github.com/drivanreis/NewPostDin/issues/7#issuecomment-7923050233.
 - #7 está em revisão de PR, ainda sem merge/fechamento. #8 segue dependente de credenciais. #10 segue dependente de credenciais OAuth e endpoint HTTPS AWS. As demais issues seguem sem mudança local nesta rodada e com status remoto não verificado.
+
+### Verificação complementar do handoff — 2026-12-21
+
+- Branch confirmada: `feat/issue-7-aws-webhook`, sincronizada com `origin/feat/issue-7-aws-webhook`; PR #13 permanece registrado como aberto na última evidência local disponível. Não foi possível consultar o estado remoto atual.
+- A suíte foi tentada novamente com `python -m pytest -q`, mas o launcher `python.exe` falhou com “Não é possível o acesso ao arquivo pelo sistema” antes de iniciar o pytest. Nenhum resultado de testes foi obtido.
+- `git diff --check` passou sem apontar whitespace inválido.
+- `env falso.txt` não existe no diretório e não está versionado. Busca no conteúdo versionável por padrões comuns de chaves/tokens não encontrou correspondências. `.env` foi excluído da busca e continua fora desta atualização.
+- O handoff `HANDOFF_CODEX_VSCODE.md` foi mantido local e não versionado. A interação com a janela do VS Code não foi realizada; o arquivo está disponível para abertura no Explorer.
+- Bloqueio GitHub confirmado por `gh auth status`: token inválido e conexão a `api.github.com:443` proibida nesta sessão. Após a rede estar disponível, autenticar com `gh auth login -h github.com` e então reconsultar issues/PRs; não assumir que a autenticação, comentário ou publicação foram feitos nesta verificação.
+
+### Revalidação da fila — 2026-12-21
+
+- Branch #7: `feat/issue-7-aws-webhook`, sincronizada com `origin` antes desta atualização.
+- PR #13: aberto contra `main`, merge state `CLEAN`, sem decisão de revisão e sem checks listados (GitHub: `statusCheckRollup=[]`). Aguardar checks e revisão; não mesclar.
+- Issues #1–#12: todas abertas no GitHub na consulta desta rodada. Nenhuma foi fechada.
+- Testes: com o `.venv` recriado usando Python 3.12.16, `python -m pytest -p no:cacheprovider --basetemp .pytest-tmp -q` passou (20 passed, 1 warning de depreciação Starlette/httpx). `git diff --check` passou. `.pytest-tmp` foi removido ao final.
+- Segredos: varredura de formatos conhecidos (Google API key, AWS access key, GitHub token, Telegram bot token e chaves `sk-`) em todos os arquivos rastreados retornou zero correspondências. `.env` local não é rastreado.
+- AWS (Console, leitura): sessão mostra projeto NewPostDin-v2, ID 773636830933; inventário em `us-east-1` mostra 0 funções Lambda e 0 stacks CloudFormation, e 1 bucket existente `newpostdin-v2-state-773636830933-8c559d89`. Não há endpoint HTTPS da aplicação. AWS CLI `sts get-caller-identity --region us-east-1` retornou `NoCredentials`; nenhum recurso foi criado/alterado.
+
+| Issue | Estado remoto verificado | Bloqueio/encaminhamento |
+|---|---|---|
+| #1 | OPEN | Sem bloqueio externo; selecionada para próxima branch dedicada |
+| #2 | OPEN | Sem execução nesta rodada |
+| #3 | OPEN | Sem execução nesta rodada |
+| #4 | OPEN | Sem execução nesta rodada |
+| #5 | OPEN | Requer aplicação disponível; depende da base/container e do fluxo assíncrono |
+| #6 | OPEN | Sem execução nesta rodada |
+| #7 | OPEN; PR #13 OPEN | Sem checks/revisão, sem endpoint HTTPS/deploy; CLI sem credenciais |
+| #8 | OPEN | Depende das contas/chaves reais de Bluesky, Dev.to e X |
+| #9 | OPEN | Revisar e separar alterações locais da aba social em branch própria após #7 |
+| #10 | OPEN | Depende de endpoint HTTPS AWS e credenciais OAuth do X |
+| #11 | OPEN | Sem execução nesta rodada |
+| #12 | OPEN | Escopo multiusuário; sem execução nesta rodada |
+
+Próxima issue escolhida: #1, containerização segura, sem dependência externa. A branch #1 deve partir do `origin/main` atualizado; o PR #13 permanece sem merge enquanto aguarda checks/revisão.
