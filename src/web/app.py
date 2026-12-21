@@ -114,21 +114,21 @@ async def _telegram_polling_loop(stop_event: asyncio.Event) -> None:
 async def _lifespan(_app: FastAPI):
     install_secret_log_filter()
     attach_web_log_handler()
-    try:
-        summary = await asyncio.to_thread(reconcile_telegram_messages, OUTPUT_DIR, None)
-        _listener_logger.info(
-            "Reconciliação inicial: promovidos=%d, órfãos=%d, removidos=%d, botões_limpos=%d.",
-            summary.get("promoted_deferred", 0),
-            summary.get("imported_orphans", 0),
-            summary.get("removed_stale_files", 0),
-            summary.get("telegram_buttons_cleared", 0),
-        )
-    except Exception as exc:
-        _listener_logger.warning("Falha na reconciliação inicial: %s", sanitize_log_message(str(exc)))
-
     telegram_mode = (os.getenv("TELEGRAM_MODE") or "polling").strip().lower()
     if telegram_mode not in {"polling", "webhook"}:
         raise RuntimeError("TELEGRAM_MODE deve ser polling ou webhook.")
+    try:
+        if telegram_mode != "webhook":
+            summary = await asyncio.to_thread(reconcile_telegram_messages, OUTPUT_DIR, None)
+            _listener_logger.info(
+                "Reconciliação inicial: promovidos=%d, órfãos=%d, removidos=%d, botões_limpos=%d.",
+                summary.get("promoted_deferred", 0),
+                summary.get("imported_orphans", 0),
+                summary.get("removed_stale_files", 0),
+                summary.get("telegram_buttons_cleared", 0),
+            )
+    except Exception as exc:
+        _listener_logger.warning("Falha na reconciliação inicial: %s", sanitize_log_message(str(exc)))
 
     stop_event = asyncio.Event()
     listener_task: asyncio.Task[None] | None = None

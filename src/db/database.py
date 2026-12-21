@@ -24,7 +24,8 @@ class Database:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        journal_mode = "DELETE" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "WAL"
+        conn.execute(f"PRAGMA journal_mode={journal_mode};")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 

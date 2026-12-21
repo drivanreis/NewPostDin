@@ -208,3 +208,12 @@ Atualização pós-commit: o push de `feat/issue-7-aws-webhook` para `origin` fo
 | #12 | OPEN | Escopo multiusuário; sem execução nesta rodada |
 
 Próxima issue escolhida: #1, containerização segura, sem dependência externa. A branch #1 deve partir do `origin/main` atualizado; o PR #13 permanece sem merge enquanto aguarda checks/revisão.
+
+### Continuação da issue #7 — 2026-12-21
+
+- Revisão estática complementar do Antigravity confirmou que o handler atual sincronizava S3 em todas as requisições e podia enviar arquivos SQLite WAL separados; também confirmou que a função única com concorrência reservada 1 bloqueia HTTP enquanto o worker executa. Separar funções sem substituir/serializar o estado SQLite em S3 permitiria gravações concorrentes.
+- Alterações locais nesta continuação: upload S3 apenas após jobs ou métodos HTTP mutáveis; checkpoint SQLite antes do snapshot e exclusão de `-wal`/`-shm`; journal mode `DELETE` no runtime Lambda; reconciliação inicial do Telegram ignorada em modo webhook. Cobertura adicionada em `tests/test_lambda_handler.py`.
+- Verificação local: 23 testes passaram; `git diff --check` passou. Avisos: depreciações em Starlette/httpx e Mangum/event loop.
+- Autenticação AWS: Chrome da conta AWS `dr.ivanreis.aws@gmail.com` mostrou compartilhamento concluído, mas o shell desta execução continua sem perfil/credenciais e `sts get-caller-identity` retorna `NoCredentials`; não foi criado recurso AWS nem obtido endpoint HTTPS. O diretório `C:\Users\eu\.aws` não está acessível ao shell isolado. Para confirmar no PowerShell normal do Windows: `aws login --profile default --region us-east-1`, depois `aws sts get-caller-identity --profile default --region us-east-1`.
+- PR #13 e estados remotos de issues: sem nova consulta concluída nesta continuação; usar somente a evidência anterior nesta página, sem inferir merge ou checks novos.
+- Bloqueio restante para produção: validar o desenho de concorrência/estado antes do deploy. Com o desenho atual, o worker pode indisponibilizar painel e webhook durante até 900 segundos; separar Lambdas exige resolver serialização/idempotência do estado antes de permitir escrita concorrente no bucket S3.

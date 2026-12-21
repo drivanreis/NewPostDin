@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import shutil
 from pathlib import Path
 from typing import Any
@@ -64,11 +65,24 @@ def _sync_from_s3() -> None:
 
 
 def _sync_to_s3() -> None:
+    database_path = STATE_DIR / "data" / "newpostdin.db"
+    if database_path.exists():
+        connection = sqlite3.connect(database_path)
+        try:
+            checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint and int(checkpoint[0]) != 0:
+                raise RuntimeError("SQLite WAL checkpoint is busy; refusing an inconsistent S3 snapshot.")
+            connection.execute("PRAGMA journal_mode=DELETE").fetchone()
+        finally:
+            connection.close()
+
     client = _s3_client()
     local_files = {
         path.relative_to(STATE_DIR).as_posix(): path
         for path in STATE_DIR.rglob("*")
-        if path.is_file() and not path.is_symlink()
+        if path.is_file()
+        and not path.is_symlink()
+        and path.name not in {"newpostdin.db-wal", "newpostdin.db-shm"}
     }
     remote_keys: set[str] = set()
     paginator = client.get_paginator("list_objects_v2")
@@ -89,8 +103,12 @@ def _sync_to_s3() -> None:
 def handler(event: dict[str, Any], context: Any) -> Any:
     """Restaura o estado S3, atende HTTP ou executa um job e persiste o estado."""
     _sync_from_s3()
+    is_worker = event.get("newpostdin_worker") == "run_pipeline"
+    request_context = event.get("requestContext") or {}
+    http = request_context.get("http") or {}
+    method = str(http.get("method") or event.get("httpMethod") or "").upper()
     try:
-        if event.get("newpostdin_worker") == "run_pipeline":
+        if is_worker:
             update_id = int(event["update_id"])
             database = Database()
             state_key = f"telegram_pipeline_update_{update_id}"
@@ -101,4 +119,5 @@ def handler(event: dict[str, Any], context: Any) -> Any:
             return {"ok": True, "completed": True}
         return _asgi_handler(event, context)
     finally:
-        _sync_to_s3()
+        if is_worker or method in {"POST", "PUT", "PATCH", "DELETE"}:
+            _sync_to_s3()
