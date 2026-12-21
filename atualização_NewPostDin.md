@@ -41,4 +41,4 @@ Na última inspeção somente leitura, o console mostrava o projeto NewPostDin-v
 
 1. Reautenticar GitHub com `gh auth login -h github.com`; então consultar issues/PRs, publicar a atualização da branch e abrir PR da #1.
 2. Confirmar checks e revisão do PR #13 e providenciar credenciais AWS antes de qualquer trabalho dependente de AWS/OAuth.
-3. Manter os itens não rastreados existentes (`.aws-build/`, `.pytest-issue1-block1/`, `HANDOFF_CODEX_VSCODE.md`) sem inclusão automática; nenhum foi removido.
+3. `.aws-build/` e `.pytest-issue1-block1*/` são agora ignorados por serem artefatos locais gerados; o conteúdo foi preservado. `HANDOFF_CODEX_VSCODE.md` permanece intocado e não rastreado.
