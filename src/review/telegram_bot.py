@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -99,6 +100,8 @@ def _send_for_review(
     token: str,
     chat_id: str,
     md_path: Path,
+    viral_score: float | None = None,
+    viral_signals_json: str = "{}",
 ) -> int:
     body = extract_post_body(md_path)
     filename = md_path.name
@@ -107,7 +110,21 @@ def _send_for_review(
     defer_cb = f"defer:{file_id}"
     reject_cb = f"reject:{file_id}"
 
-    text = body[:TELEGRAM_MAX_TEXT]
+    score_line = ""
+    if viral_score is not None:
+        score_line = f"📊 Relevância: {max(0.0, min(100.0, float(viral_score))):.1f}/100"
+        try:
+            signals = json.loads(viral_signals_json or "{}")
+        except (TypeError, ValueError):
+            signals = {}
+        if not isinstance(signals, dict):
+            signals = {}
+        if signals.get("hn_item_id"):
+            points = max(0, int(signals.get("hn_score", 0) or 0))
+            comments = max(0, int(signals.get("hn_comments", 0) or 0))
+            score_line += f" • HN {points} pontos, {comments} comentários"
+        score_line += "\n\n"
+    text = f"{score_line}{body}"[:TELEGRAM_MAX_TEXT]
     payload = {
         "chat_id": chat_id,
         "text": text,
@@ -351,12 +368,19 @@ def send_post_for_async_review(
 
     token, chat_id = _load_telegram_config()
     database = db or Database()
+    row = database.get_post_by_filename(md_path.name)
     with httpx.Client() as client:
-        message_id = _send_for_review(client, token, chat_id, md_path)
+        message_id = _send_for_review(
+            client,
+            token,
+            chat_id,
+            md_path,
+            viral_score=float(row["viral_score"]) if row else None,
+            viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
+        )
 
     resolved_post_id = post_id
     if resolved_post_id is None:
-        row = database.get_post_by_filename(md_path.name)
         if row:
             resolved_post_id = int(row["id"])
     if resolved_post_id is not None:
@@ -456,7 +480,15 @@ def review_post_file(md_path: Path, db: Database | None = None) -> None:
     pending_files = {md_path.name}
 
     with httpx.Client() as client:
-        _send_for_review(client, token, chat_id, md_path)
+        row = database.get_post_by_filename(md_path.name)
+        _send_for_review(
+            client,
+            token,
+            chat_id,
+            md_path,
+            viral_score=float(row["viral_score"]) if row else None,
+            viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
+        )
         _poll_until_resolved(client, token, chat_id, md_path.parent, database, pending_files)
 
 
@@ -477,7 +509,15 @@ def review_pending_posts(output_dir: Path = DEFAULT_OUTPUT_DIR, db: Database | N
 
     with httpx.Client() as client:
         for md_path in files:
-            _send_for_review(client, token, chat_id, md_path)
+            row = database.get_post_by_filename(md_path.name)
+            _send_for_review(
+                client,
+                token,
+                chat_id,
+                md_path,
+                viral_score=float(row["viral_score"]) if row else None,
+                viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
+            )
             pending_files.add(md_path.name)
         _poll_until_resolved(client, token, chat_id, output_dir, database, pending_files)
 

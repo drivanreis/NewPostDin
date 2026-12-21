@@ -263,7 +263,12 @@ class Database:
             if match is None:
                 return None
             row = conn.execute(
-                "SELECT * FROM posts WHERE id = ?",
+                """
+                SELECT p.*, a.viral_score, a.viral_signals_json
+                FROM posts p
+                LEFT JOIN articles a ON a.id = p.article_id
+                WHERE p.id = ?
+                """,
                 (int(match["id"]),),
             ).fetchone()
             return dict(row) if row else None

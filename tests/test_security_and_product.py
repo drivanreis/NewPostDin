@@ -202,7 +202,10 @@ def test_secret_masking_filter_httpx_url() -> None:
 def test_layout_painel_limpo_e_5_abas() -> None:
     html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "Status das APIs" not in html
+    assert "<th>Relevância</th>" in html
+    assert "viral_score" in app_js
     assert '<link rel="icon" type="image/jpeg" href="/static/logo.jpg" />' in html
     assert '<img src="/static/logo.jpg" alt="NewPostDin" class="brand-logo" />' in html
     assert '<div class="brand-badge">NP</div>' not in html
@@ -595,3 +598,29 @@ def test_telegram_recibos_curtos_substituem_rascunho_longo(tmp_path: Path, monke
         assert long_url not in payload["text"]
         assert payload["disable_web_page_preview"] is True
         assert payload["reply_markup"] == {"inline_keyboard": []}
+
+
+def test_telegram_review_card_shows_viral_score(tmp_path: Path, monkeypatch) -> None:
+    import src.review.telegram_bot as tg_mod
+
+    md_path = tmp_path / "ranked.md"
+    md_path.write_text("# Ranking\n\n---\n\nPost técnico.", encoding="utf-8")
+    calls: list[dict] = []
+
+    def fake_tg_call(client, token, method, payload, timeout_s=15.0):
+        calls.append(payload)
+        return {"ok": True, "result": {"message_id": 123}}
+
+    monkeypatch.setattr(tg_mod, "_tg_call", fake_tg_call)
+
+    message_id = tg_mod._send_for_review(
+        None,
+        "token",
+        "chat",
+        md_path,
+        viral_score=76.5,
+        viral_signals_json='{"hn_item_id":77,"hn_score":60,"hn_comments":12}',
+    )
+
+    assert message_id == 123
+    assert calls[0]["text"].startswith("📊 Relevância: 76.5/100 • HN 60 pontos, 12 comentários")
