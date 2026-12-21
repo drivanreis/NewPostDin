@@ -3,16 +3,14 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: newpostdin
+    env_file:
+      - .env
     environment:
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
-      - LINKEDIN_ACCESS_TOKEN=${LINKEDIN_ACCESS_TOKEN:-}
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
-      - LINKEDIN_DOMINIOS_BLOQUEADOS=${LINKEDIN_DOMINIOS_BLOQUEADOS:-}
+      NEWPOSTDIN_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8000:8000"
     volumes:
-      - ./config:/app/config:ro
+      - ./config:/app/config
       - ./data:/app/data
       - ./output:/app/output
-    restart: "no"
+    restart: unless-stopped

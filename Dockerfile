@@ -5,12 +5,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN useradd --system --uid 10001 --user-group --create-home newpostdin
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config/ ./config/
-COPY src/ ./src/
+COPY --chown=10001:10001 config/ ./config/
+COPY --chown=10001:10001 src/ ./src/
 
-RUN mkdir -p /app/data /app/output
+RUN mkdir -p /app/data /app/output \
+    && chown -R 10001:10001 /app/config /app/data /app/output
 
-CMD ["python", "-m", "src.pipeline"]
+USER 10001:10001
+
+EXPOSE 8000
+
+CMD ["python", "-m", "src.web.app"]

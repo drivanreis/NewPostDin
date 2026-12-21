@@ -59,7 +59,7 @@ from src.web.services import (
     update_deferred_item,
 )
 
-HOST = "127.0.0.1"
+HOST = (os.getenv("NEWPOSTDIN_HOST") or "127.0.0.1").strip()
 PORT = 8000
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -136,10 +136,23 @@ app = FastAPI(
 )
 
 _ALLOWED_HOSTS = frozenset(
-    {f"{HOST}:{PORT}", HOST, f"localhost:{PORT}", "localhost", "testserver"}
+    {
+        f"{HOST}:{PORT}",
+        HOST,
+        f"127.0.0.1:{PORT}",
+        "127.0.0.1",
+        f"localhost:{PORT}",
+        "localhost",
+        "testserver",
+    }
 )
 _ALLOWED_ORIGINS = frozenset(
-    {f"http://{HOST}:{PORT}", f"http://localhost:{PORT}", "http://testserver"}
+    {
+        f"http://{HOST}:{PORT}",
+        f"http://127.0.0.1:{PORT}",
+        f"http://localhost:{PORT}",
+        "http://testserver",
+    }
 )
 
 
