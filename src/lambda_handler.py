@@ -5,12 +5,16 @@ from __future__ import annotations
 import os
 import sqlite3
 import shutil
+import logging
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 os.environ.setdefault("NEWPOSTDIN_STATE_DIR", "/tmp/newpostdin")
 
 import boto3
+from botocore.exceptions import ClientError
 from mangum import Mangum
 
 from src.db.database import Database
@@ -19,8 +23,81 @@ from src.web.app import app
 
 STATE_DIR = Path(os.environ["NEWPOSTDIN_STATE_DIR"])
 STATE_BUCKET = os.getenv("NEWPOSTDIN_STATE_BUCKET", "").strip()
+LOCK_TABLE = os.getenv("NEWPOSTDIN_LOCK_TABLE", "").strip()
 STATE_PREFIX = "newpostdin/state/"
 _asgi_handler = Mangum(app, lifespan="auto")
+_logger = logging.getLogger(__name__)
+
+
+def _try_acquire_state_lock(owner: str, lease_seconds: int) -> int | None:
+    if not LOCK_TABLE:
+        raise RuntimeError("NEWPOSTDIN_LOCK_TABLE nao configurado.")
+    now = int(time.time())
+    table = boto3.resource("dynamodb").Table(LOCK_TABLE)
+    try:
+        response = table.update_item(
+            Key={"lock_id": "newpostdin-state"},
+            UpdateExpression=(
+                "SET lock_owner = :owner, lock_expires_at = :expires, "
+                "lock_version = if_not_exists(lock_version, :zero) + :one"
+            ),
+            ConditionExpression=(
+                "attribute_not_exists(lock_owner) OR lock_owner = :empty "
+                "OR lock_expires_at < :now"
+            ),
+            ExpressionAttributeValues={
+                ":owner": owner,
+                ":empty": "",
+                ":expires": now + lease_seconds,
+                ":now": now,
+                ":zero": 0,
+                ":one": 1,
+            },
+            ReturnValues="ALL_NEW",
+        )
+        return int(response["Attributes"]["lock_version"])
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            return None
+        raise
+
+
+def _assert_state_lock(owner: str, version: int, lease_seconds: int) -> None:
+    now = int(time.time())
+    table = boto3.resource("dynamodb").Table(LOCK_TABLE)
+    try:
+        table.update_item(
+            Key={"lock_id": "newpostdin-state"},
+            UpdateExpression="SET lock_expires_at = :expires",
+            ConditionExpression=(
+                "lock_owner = :owner AND lock_version = :version "
+                "AND lock_expires_at > :minimum"
+            ),
+            ExpressionAttributeValues={
+                ":owner": owner,
+                ":version": version,
+                ":expires": now + lease_seconds,
+                ":minimum": now + 10,
+            },
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise RuntimeError("NewPostDin state lock expired or changed owner; refusing stale snapshot.") from exc
+        raise
+
+
+def _release_state_lock(owner: str, version: int) -> None:
+    table = boto3.resource("dynamodb").Table(LOCK_TABLE)
+    try:
+        table.update_item(
+            Key={"lock_id": "newpostdin-state"},
+            UpdateExpression="SET lock_owner = :empty, lock_expires_at = :zero",
+            ConditionExpression="lock_owner = :owner AND lock_version = :version",
+            ExpressionAttributeValues={":owner": owner, ":version": version, ":empty": "", ":zero": 0},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            _logger.warning("Falha ao liberar lock de estado: %s", exc.__class__.__name__)
 
 
 def _s3_client():
@@ -102,12 +179,26 @@ def _sync_to_s3() -> None:
 
 def handler(event: dict[str, Any], context: Any) -> Any:
     """Restaura o estado S3, atende HTTP ou executa um job e persiste o estado."""
-    _sync_from_s3()
     is_worker = event.get("newpostdin_worker") == "run_pipeline"
     request_context = event.get("requestContext") or {}
     http = request_context.get("http") or {}
     method = str(http.get("method") or event.get("httpMethod") or "").upper()
+    path = str(event.get("rawPath") or event.get("path") or "")
+    owner = str(getattr(context, "aws_request_id", "") or uuid.uuid4().hex)
+    lease_seconds = 960  # Lambda timeout is 900s; the lease outlives any running invocation.
+    lock_version = _try_acquire_state_lock(owner, lease_seconds)
+    if lock_version is None:
+        if is_worker:
+            # Lambda retries asynchronous function errors; returning success here
+            # would silently drop a queued pipeline event.
+            raise RuntimeError("NewPostDin state is busy; retry the asynchronous worker event.")
+        return {
+            "statusCode": 503,
+            "headers": {"content-type": "application/json", "retry-after": "5"},
+            "body": '{"detail":"NewPostDin is processing another state change; retry shortly."}',
+        }
     try:
+        _sync_from_s3()
         if is_worker:
             update_id = int(event["update_id"])
             database = Database()
@@ -119,5 +210,12 @@ def handler(event: dict[str, Any], context: Any) -> Any:
             return {"ok": True, "completed": True}
         return _asgi_handler(event, context)
     finally:
-        if is_worker or method in {"POST", "PUT", "PATCH", "DELETE"}:
-            _sync_to_s3()
+        try:
+            if is_worker or (
+                method in {"POST", "PUT", "PATCH", "DELETE"}
+                and path not in {"/login", "/logout"}
+            ):
+                _assert_state_lock(owner, lock_version, lease_seconds)
+                _sync_to_s3()
+        finally:
+            _release_state_lock(owner, lock_version)

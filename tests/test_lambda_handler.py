@@ -19,6 +19,9 @@ def test_lambda_persists_mutations_and_worker_but_not_http_reads(monkeypatch, tm
     uploads: list[str] = []
     monkeypatch.setattr(module, "_sync_from_s3", lambda: None)
     monkeypatch.setattr(module, "_sync_to_s3", lambda: uploads.append("sync"))
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 1)
+    monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: None)
     monkeypatch.setattr(module, "_asgi_handler", lambda _event, _context: {"statusCode": 200})
 
     module.handler({"requestContext": {"http": {"method": "GET"}}}, None)
@@ -36,6 +39,53 @@ def test_lambda_persists_mutations_and_worker_but_not_http_reads(monkeypatch, tm
     module.handler({"newpostdin_worker": "run_pipeline", "update_id": 7}, None)
 
     assert uploads == ["sync", "sync"]
+
+
+def test_lambda_returns_busy_for_http_and_retries_busy_worker(monkeypatch, tmp_path: Path) -> None:
+    module = _lambda_module(monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_sync_from_s3", lambda: (_ for _ in ()).throw(AssertionError("must not sync")))
+
+    response = module.handler({"requestContext": {"http": {"method": "GET"}}}, None)
+
+    assert response["statusCode"] == 503
+    assert response["headers"]["retry-after"] == "5"
+    try:
+        module.handler({"newpostdin_worker": "run_pipeline", "update_id": 8}, None)
+    except RuntimeError as exc:
+        assert "retry" in str(exc).lower()
+    else:
+        raise AssertionError("Busy worker invocation must fail for Lambda async retry")
+
+
+def test_dynamodb_lock_uses_monotonic_version_and_conditional_release(monkeypatch, tmp_path: Path) -> None:
+    module = _lambda_module(monkeypatch, tmp_path)
+    calls: list[dict] = []
+
+    class FakeTable:
+        def update_item(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("ReturnValues") == "ALL_NEW":
+                return {"Attributes": {"lock_version": 3}}
+            return {}
+
+    class FakeDynamoDB:
+        def Table(self, _name: str) -> FakeTable:
+            return FakeTable()
+
+    monkeypatch.setattr(module, "LOCK_TABLE", "state-lock-test")
+    monkeypatch.setattr(module.boto3, "resource", lambda _name: FakeDynamoDB())
+
+    version = module._try_acquire_state_lock("owner-a", 960)
+    assert version == 3
+    module._assert_state_lock("owner-a", version, 960)
+    module._release_state_lock("owner-a", version)
+
+    assert len(calls) == 3
+    assert "if_not_exists(lock_version" in calls[0]["UpdateExpression"]
+    assert "lock_owner = :owner" in calls[1]["ConditionExpression"]
+    assert calls[2]["ConditionExpression"] == "lock_owner = :owner AND lock_version = :version"
+    assert calls[2]["ExpressionAttributeValues"][":version"] == 3
 
 
 def test_lambda_s3_snapshot_checkpoints_sqlite_and_omits_wal_files(monkeypatch, tmp_path: Path) -> None:

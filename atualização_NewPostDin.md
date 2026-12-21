@@ -234,3 +234,11 @@ Próxima issue escolhida: #1, containerização segura, sem dependência externa
 - Não há role de execução Lambda preexistente; `list-roles` mostrou somente `AWSServiceRoleForSupport` e `AWSServiceRoleForTrustedAdvisor`. O template atual cria `AWS::IAM::Role` e `AWS::Logs::LogGroup`, que não constam na allowlist explícita do projeto. Não criei esses recursos.
 - O template reserva concorrência 1 com timeout 900 s. A conta está na cota total 10 e o desenho SQLite/S3 não suporta múltiplos escritores; não implantar até validar a reserva e resolver concorrência/indisponibilidade com segurança.
 - Sem stack, endpoint HTTPS ou webhook validado. A sessão AWS é a identidade root; limitar as próximas ações a leitura até a role e os serviços auxiliares permitidos serem esclarecidos.
+
+### Construção do lock e pacote de deploy — 2026-12-21
+
+- Removida a reserva Lambda 1, incompatível com cota regional 10; criada tabela DynamoDB on-demand de lock serial para todas as invocações. Item de lock mantém `lock_version`, não é apagado, tem lease de 960 s e release condicional por owner/version. HTTP concorrente recebe 503; worker concorrente lança erro para retry assíncrono. SQLite Lambda usa DELETE e snapshots fazem checkpoint.
+- Template validado pelo CloudFormation; IAM limitado à tabela do lock (UpdateItem), prefixo de estado S3, auto-invocação e logs.
+- Testes locais: 25 passaram; `git diff --check` passou. Avisos de depreciação Starlette/httpx e Mangum event loop.
+- Build reproduzível usa `requirements-lambda.txt`, Python 3.12, wheels Linux e exclui `.pyc`. ZIP v8: 34.136.139 bytes, SHA-256 `29fc885201084d452949045fe827be05258e4e79775b3be91d045dc818810c7b`; 4.607 entradas, sem `.env`/`.pyc`, arquivos centrais comparados byte a byte com o worktree.
+- O ZIP v8 ainda não foi enviado; usar key S3 separada após publicar o commit. Stack/endpoints/webhook continuam não implantados.
