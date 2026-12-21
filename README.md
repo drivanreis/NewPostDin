@@ -40,9 +40,19 @@ NewPostDin/
 ├── config/               # Regras de filtragem (filters.yaml), voz editorial e fontes
 ├── src/                  # Aplicação FastAPI, pipeline, serviços, banco e integrações
 ├── tests/                # Suíte de testes automatizados com pytest
-├── env.exemplo           # Modelo de variáveis de ambiente (nunca commitar o .env real)
+├── .env.example          # Modelo sem valores de credenciais (nunca commitar o .env real)
 ├── instalar.bat / .sh    # Configuração inicial de ambiente e dependências
 ├── iniciar.bat / .sh     # Inicialização rápida da aplicação
 ├── Dockerfile            # Build de imagem da aplicação
 ├── docker-compose.yml    # Orquestração local via container
 └── logo.jpg              # Identidade visual do projeto e do painel web
+## Execução com Docker
+
+Na raiz do repositório, copie o exemplo para o arquivo local e configure as credenciais nele:
+
+```powershell
+Copy-Item .env.example .env
+docker compose up --build
+```
+
+O Compose inicia um único processo FastAPI em `http://127.0.0.1:8000`; o listener do Telegram é iniciado pelo ciclo de vida da própria aplicação. A porta fica limitada ao loopback e os diretórios `config/`, `data/` e `output/` persistem no host. Mantenha uma única réplica para evitar múltiplos listeners de polling do Telegram.
