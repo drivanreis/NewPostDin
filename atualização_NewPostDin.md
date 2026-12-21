@@ -224,3 +224,13 @@ Próxima issue escolhida: #1, containerização segura, sem dependência externa
 - Consulta GitHub: PR #13 OPEN, não draft, sem reviews e `statusCheckRollup=[]`; merge não realizado.
 - Consulta GitHub: issues #1–#12 OPEN; nenhuma foi fechada nesta rodada.
 - O Chrome confirmou o compartilhamento de credenciais AWS, mas a execução isolada do CLI ainda retornou `NoCredentials`. Confirmar identidade no PowerShell normal antes de qualquer chamada AWS de escrita.
+
+### Pré-deploy AWS após autenticação — 2026-12-21
+
+- AWS CLI validado em `us-east-1`: conta `773636830933`; `Arn` observado como `arn:aws:iam::773636830933:root`.
+- Leitura AWS: CloudFormation sem stacks; Lambda sem funções; cota Lambda `ConcurrentExecutions=10`, `UnreservedConcurrentExecutions=10`.
+- Bucket existente `newpostdin-v2-state-773636830933-8c559d89`: região `us-east-1`, SSE-S3 AES256, Block Public Access com as quatro opções ativas.
+- Artefato atualizado validado (ZIP test OK, 6.453 entradas, zero `.pyc`, zero nomes com `\\`) e enviado como `s3://newpostdin-v2-state-773636830933-8c559d89/newpostdin/artifacts/issue7-f5652e4.zip`, tamanho 35.736.527 bytes, SSE-S3 AES256.
+- Não há role de execução Lambda preexistente; `list-roles` mostrou somente `AWSServiceRoleForSupport` e `AWSServiceRoleForTrustedAdvisor`. O template atual cria `AWS::IAM::Role` e `AWS::Logs::LogGroup`, que não constam na allowlist explícita do projeto. Não criei esses recursos.
+- O template reserva concorrência 1 com timeout 900 s. A conta está na cota total 10 e o desenho SQLite/S3 não suporta múltiplos escritores; não implantar até validar a reserva e resolver concorrência/indisponibilidade com segurança.
+- Sem stack, endpoint HTTPS ou webhook validado. A sessão AWS é a identidade root; limitar as próximas ações a leitura até a role e os serviços auxiliares permitidos serem esclarecidos.
