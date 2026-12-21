@@ -242,3 +242,10 @@ Próxima issue escolhida: #1, containerização segura, sem dependência externa
 - Testes locais: 25 passaram; `git diff --check` passou. Avisos de depreciação Starlette/httpx e Mangum event loop.
 - Build reproduzível usa `requirements-lambda.txt`, Python 3.12, wheels Linux e exclui `.pyc`. ZIP v8: 34.136.139 bytes, SHA-256 `29fc885201084d452949045fe827be05258e4e79775b3be91d045dc818810c7b`; 4.607 entradas, sem `.env`/`.pyc`, arquivos centrais comparados byte a byte com o worktree.
 - O ZIP v8 ainda não foi enviado; usar key S3 separada após publicar o commit. Stack/endpoints/webhook continuam não implantados.
+
+### Correção do ciclo CloudFormation e pacote v9 — 2026-12-21
+
+- Primeira tentativa de criar `NewPostDin-v2` terminou em `ROLLBACK_COMPLETE` por dependência circular SAM entre API, permissões e variáveis de ambiente da Lambda. `list-stack-resources` confirmou zero recursos; a stack vazia foi removida.
+- Corrigido o ciclo retirando referências `!Ref ServerlessHttpApi` do ambiente da Lambda. A validação Host/Origin aceita somente `*.execute-api.us-east-1.amazonaws.com` e a URL HTTPS do webhook é derivada do Host validado quando não há override local.
+- Testes: 29 passaram; `git diff --check` passou; CloudFormation `validate-template` passou.
+- Build v9 gerado com o código atual, dependências runtime, zero `.pyc` e arquivos centrais correspondentes ao worktree. O upload e a segunda criação da stack ainda estão pendentes nesta atualização.

@@ -123,11 +123,8 @@ Resources:
           APP_ADMIN_USERNAME: !Ref AdminUsername
           APP_ADMIN_PASSWORD: !Ref AdminPassword
           APP_SESSION_SECRET: !Ref SessionSecret
-          APP_ALLOWED_HOSTS: !Sub '${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
-          APP_ALLOWED_ORIGINS: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
           TELEGRAM_MODE: webhook
           TELEGRAM_WEBHOOK_SECRET: !Ref TelegramWebhookSecret
-          TELEGRAM_WEBHOOK_URL: !Sub 'https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com/telegram/webhook'
       Events:
         ApiProxy:
           Type: HttpApi

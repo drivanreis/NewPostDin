@@ -17,10 +17,10 @@
 Em PowerShell, com `uv` instalado:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_lambda.ps1 -BuildName newpostdin-lambda-v8
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build_lambda.ps1 -BuildName newpostdin-lambda-v9
 ```
 
-O pacote Linux será criado em `.aws-build/newpostdin-lambda-v8/newpostdin-lambda.zip`. O diretório `.aws-build/` está ignorado pelo Git. A compilação usa apenas dependências de runtime de `requirements-lambda.txt`.
+O pacote Linux será criado em `.aws-build/newpostdin-lambda-v9/newpostdin-lambda.zip`. O diretório `.aws-build/` está ignorado pelo Git. A compilação usa apenas dependências de runtime de `requirements-lambda.txt`.
 
 O objeto do pacote deve ser enviado ao bucket S3 existente antes do deploy e seu caminho informado em `CodeObjectKey`.
 

@@ -9,6 +9,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -267,8 +268,12 @@ async def telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail="Não foi possível processar o update do Telegram.") from exc
 
 @app.post("/api/telegram/webhook/configure")
-def configure_telegram_webhook_endpoint() -> dict[str, Any]:
+def configure_telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
     webhook_url = (os.getenv("TELEGRAM_WEBHOOK_URL") or "").strip()
+    if not webhook_url:
+        request_host = (request.headers.get("host") or "").strip().lower()
+        if _is_api_gateway_host(request_host):
+            webhook_url = f"https://{request_host}/telegram/webhook"
     secret_token = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or "").strip()
     if not webhook_url or not secret_token:
         raise HTTPException(status_code=503, detail="A URL e o segredo do webhook precisam estar configurados no ambiente.")
@@ -290,12 +295,16 @@ _ALLOWED_ORIGINS = frozenset(
 )
 
 
+def _is_api_gateway_host(host: str) -> bool:
+    return re.fullmatch(r"[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com", host) is not None
+
+
 @app.middleware("http")
 async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     """Bloqueia DNS rebinding, CSRF cross-origin e injeta headers defensivos."""
     host_header = (request.headers.get("host") or "").strip().lower()
     configured_hosts = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_HOSTS") or "").split(",") if item.strip()}
-    if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts:
+    if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
         return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
 
     if _admin_auth_required() and request.url.path not in {"/login", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
@@ -311,14 +320,16 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
 
         origin = (request.headers.get("origin") or "").strip().lower()
         configured_origins = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_ORIGINS") or "").split(",") if item.strip()}
-        if origin and origin not in _ALLOWED_ORIGINS | configured_origins:
+        api_gateway_origin = _is_api_gateway_host(host_header) and origin == f"https://{host_header}"
+        if origin and origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_origin:
             return JSONResponse(status_code=403, content={"detail": "Origem não autorizada."})
 
         referer = (request.headers.get("referer") or "").strip()
         if referer:
             parsed_ref = urlparse(referer)
             ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}"
-            if ref_origin not in _ALLOWED_ORIGINS | configured_origins:
+            api_gateway_referer = _is_api_gateway_host(host_header) and ref_origin == f"https://{host_header}"
+            if ref_origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_referer:
                 return JSONResponse(status_code=403, content={"detail": "Referer não autorizado."})
 
         content_length = request.headers.get("content-length")

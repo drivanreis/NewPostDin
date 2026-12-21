@@ -119,6 +119,51 @@ def test_telegram_set_webhook_uses_configured_public_url(monkeypatch) -> None:
     assert calls == [("https://api.example.test/telegram/webhook", "x" * 40)]
 
 
+def test_api_gateway_host_and_origin_are_allowed_only_for_us_east_1(monkeypatch) -> None:
+    monkeypatch.delenv("APP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("APP_ALLOWED_ORIGINS", raising=False)
+    gateway_host = "abc123.execute-api.us-east-1.amazonaws.com"
+
+    allowed = client.get("/api/health", headers={"Host": gateway_host})
+    disallowed_region = client.get(
+        "/api/health", headers={"Host": "abc123.execute-api.us-west-2.amazonaws.com"}
+    )
+    allowed_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": f"https://{gateway_host}"},
+    )
+    disallowed_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": "https://attacker.execute-api.us-east-1.amazonaws.com"},
+    )
+
+    assert allowed.status_code == 200
+    assert disallowed_region.status_code == 403
+    assert allowed_origin.status_code != 403
+    assert disallowed_origin.status_code == 403
+
+
+def test_telegram_webhook_url_is_derived_from_validated_api_gateway_host(monkeypatch) -> None:
+    import src.web.app as web_app
+
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "x" * 40)
+    calls = []
+    monkeypatch.setattr(
+        web_app,
+        "configure_telegram_webhook",
+        lambda url, secret: calls.append((url, secret)) or {"ok": True},
+    )
+    host = "abc123.execute-api.us-east-1.amazonaws.com"
+
+    response = TestClient(web_app.app).post(
+        "/api/telegram/webhook/configure", json={}, headers={"Host": host}
+    )
+
+    assert response.status_code == 200
+    assert calls == [(f"https://{host}/telegram/webhook", "x" * 40)]
+
+
 def test_bloqueio_dns_rebinding_e_csrf_cross_origin() -> None:
     bad_host = client.get("/api/health", headers={"Host": "evil.example:8000"})
     assert bad_host.status_code == 403

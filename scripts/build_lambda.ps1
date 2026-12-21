@@ -1,5 +1,5 @@
 param(
-    [string]$BuildName = 'newpostdin-lambda-v8'
+    [string]$BuildName = 'newpostdin-lambda-v9'
 )
 
 $ErrorActionPreference = 'Stop'

@@ -88,6 +88,52 @@ def test_dynamodb_lock_uses_monotonic_version_and_conditional_release(monkeypatc
     assert calls[2]["ExpressionAttributeValues"][":version"] == 3
 
 
+def test_expired_lock_aborts_s3_publish_and_still_releases(monkeypatch, tmp_path: Path) -> None:
+    module = _lambda_module(monkeypatch, tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 4)
+    monkeypatch.setattr(module, "_sync_from_s3", lambda: calls.append("download"))
+    monkeypatch.setattr(
+        module,
+        "_assert_state_lock",
+        lambda *_args: (_ for _ in ()).throw(RuntimeError("lock expired")),
+    )
+    monkeypatch.setattr(module, "_sync_to_s3", lambda: calls.append("upload"))
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: calls.append("release"))
+    monkeypatch.setattr(module, "_asgi_handler", lambda *_args: {"statusCode": 200})
+
+    try:
+        module.handler({"requestContext": {"http": {"method": "POST"}}, "rawPath": "/api/env"}, None)
+    except RuntimeError as exc:
+        assert "expired" in str(exc)
+    else:
+        raise AssertionError("A stale lock must abort the S3 snapshot")
+
+    assert calls == ["download", "release"]
+
+
+def test_completed_worker_update_is_idempotent(monkeypatch, tmp_path: Path) -> None:
+    module = _lambda_module(monkeypatch, tmp_path)
+    uploads: list[str] = []
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 5)
+    monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_sync_from_s3", lambda: None)
+    monkeypatch.setattr(module, "_sync_to_s3", lambda: uploads.append("sync"))
+
+    class CompletedDatabase:
+        def get_state(self, _key: str) -> str:
+            return "completed"
+
+    monkeypatch.setattr(module, "Database", CompletedDatabase)
+    monkeypatch.setattr(module, "run_pipeline", lambda **_kwargs: (_ for _ in ()).throw(AssertionError("duplicate run")))
+
+    result = module.handler({"newpostdin_worker": "run_pipeline", "update_id": 9}, None)
+
+    assert result == {"ok": True, "duplicate": True}
+    assert uploads == ["sync"]
+
+
 def test_lambda_s3_snapshot_checkpoints_sqlite_and_omits_wal_files(monkeypatch, tmp_path: Path) -> None:
     module = _lambda_module(monkeypatch, tmp_path)
     database_path = tmp_path / "data" / "newpostdin.db"
