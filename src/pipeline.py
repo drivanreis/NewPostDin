@@ -11,6 +11,7 @@ Passos:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
@@ -95,7 +96,7 @@ def step_1_ingest(
                 published_at=item.published_at,
             ):
                 novos += 1
-    articles = db.list_articles(limit=200)
+    articles = db.list_pending_articles_for_scoring()
     if articles:
         try:
             hn_stories = engagement_fetcher()
@@ -104,12 +105,27 @@ def step_1_ingest(
             hn_stories = []
         for article in articles:
             story = match_hn_story(article, hn_stories)
-            signals = {
-                "provider": "hacker_news",
-                "hn_item_id": story.get("id") if story else None,
-                "hn_score": max(0, int(story.get("score", 0) or 0)) if story else 0,
-                "hn_comments": max(0, int(story.get("descendants", 0) or 0)) if story else 0,
-            }
+            try:
+                prior_signals = json.loads(article.get("viral_signals_json") or "{}")
+            except (TypeError, ValueError):
+                prior_signals = {}
+            if not isinstance(prior_signals, dict):
+                prior_signals = {}
+            signals = {**prior_signals, "provider": "hacker_news"}
+            if story is not None:
+                try:
+                    hn_score = max(0, int(story.get("score", 0) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    hn_score = 0
+                try:
+                    hn_comments = max(0, int(story.get("descendants", 0) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    hn_comments = 0
+                signals.update(
+                    hn_item_id=story.get("id"),
+                    hn_score=hn_score,
+                    hn_comments=hn_comments,
+                )
             score = calculate_viral_score({**article, **signals})
             db.set_article_viral_score(int(article["id"]), score, signals)
     logger.info("Passo 1 concluído: %d item(ns) lido(s), %d artigo(s) inédito(s) gravado(s) no SQLite.", total_itens, novos)
@@ -432,8 +448,9 @@ def run_pipeline(
     dry_run: bool = False,
     wait_review: bool = False,
     send_telegram: bool = True,
+    top_n: int | None = None,
 ) -> Path | None:
-    """Executa o pipeline real (ou delega para simulação em memória se `dry_run=True`)."""
+    """Processa e envia até Top N artigos pendentes em ordem de relevância."""
     if dry_run:
         run_simulation_preview()
         return None
@@ -442,65 +459,55 @@ def run_pipeline(
     db = Database()
     step_1_ingest(db)
 
-    article: ExtractedArticle | None = None
-    selected_id: int | None = None
-    while pending := db.get_next_pending_article():
-        try:
-            candidate = step_2_extract(
-                pending["url"],
-                rss_title=pending.get("title", ""),
-                rss_summary=pending.get("summary", ""),
-            )
-        except FetchError as exc:
-            logger.warning(
-                "Artigo %s ignorado (erro no download e resumo RSS < %d chars): %s",
-                pending["url"],
-                RSS_FALLBACK_MIN_CHARS,
-                exc,
-            )
-            db.mark_article_status(pending["id"], "error")
-            continue
+    try:
+        configured_top_n = top_n if top_n is not None else int(os.getenv("TOP_N_PER_CYCLE", "3"))
+    except ValueError:
+        configured_top_n = 3
+    cycle_limit = max(1, min(20, int(configured_top_n)))
+    out_files: list[Path] = []
+    for _ in range(cycle_limit):
+        article: ExtractedArticle | None = None
+        selected_id: int | None = None
+        while pending := db.get_next_pending_article():
+            try:
+                candidate = step_2_extract(
+                    pending["url"],
+                    rss_title=pending.get("title", ""),
+                    rss_summary=pending.get("summary", ""),
+                )
+            except FetchError as exc:
+                logger.warning(
+                    "Artigo %s ignorado (erro no download e resumo RSS < %d chars): %s",
+                    pending["url"], RSS_FALLBACK_MIN_CHARS, exc,
+                )
+                db.mark_article_status(pending["id"], "error")
+                continue
 
-        filtro = evaluate_article_filter(candidate.titulo, candidate.texto)
-        if not filtro.approved:
-            logger.info(
-                "Passo 2: artigo ignorado por filters.yaml (%s): %s (%s)",
-                filtro.reason,
-                candidate.titulo or pending["url"],
-                pending["url"],
-            )
-            db.mark_article_status(pending["id"], "skipped")
-            continue
+            filtro = evaluate_article_filter(candidate.titulo, candidate.texto)
+            if not filtro.approved:
+                logger.info("Passo 2: artigo ignorado por filters.yaml (%s): %s", filtro.reason, candidate.titulo or pending["url"])
+                db.mark_article_status(pending["id"], "skipped")
+                continue
 
-        logger.info(
-            "Passo 2: artigo #%d selecionado e aprovado por filters.yaml (%s): %s",
-            pending["id"],
-            filtro.reason,
-            candidate.titulo or pending["url"],
+            article, selected_id = candidate, pending["id"]
+            break
+
+        if article is None or selected_id is None:
+            break
+
+        rascunho = step_3_generate(article, dry_run=False)
+        rascunho, avisos, preflight = step_4_validate(
+            rascunho, dry_run=False, article_url=article.final_url
         )
-        article = candidate
-        selected_id = pending["id"]
-        break
-
-    if article is None or selected_id is None:
-        return None
-
-    rascunho = step_3_generate(article, dry_run=False)
-    rascunho, avisos, preflight = step_4_validate(
-        rascunho,
-        dry_run=False,
-        article_url=article.final_url,
-    )
-    out_file = step_5_export(db, selected_id, rascunho, avisos, preflight)
-    if wait_review:
-        review_post_file(out_file, db=db)
-    elif send_telegram:
-        msg_id, _ = send_post_for_async_review(out_file, db=db)
-        logger.info(
-            "Passo 6 concluído: rascunho enviado ao Telegram (msg_id=%d, status=awaiting_telegram).",
-            msg_id,
-        )
-    return out_file
+        out_file = step_5_export(db, selected_id, rascunho, avisos, preflight)
+        out_files.append(out_file)
+        if wait_review:
+            review_post_file(out_file, db=db)
+        elif send_telegram:
+            msg_id, _ = send_post_for_async_review(out_file, db=db)
+            logger.info("Passo 6 concluído: rascunho enviado ao Telegram (msg_id=%d).", msg_id)
+    logger.info("Ciclo concluído: %d de até %d posts gerados.", len(out_files), cycle_limit)
+    return out_files[0] if out_files else None
 
 
 def main() -> None:

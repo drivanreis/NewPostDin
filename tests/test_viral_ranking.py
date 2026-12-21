@@ -41,6 +41,18 @@ def test_viral_score_rewards_external_social_proof() -> None:
 
     assert calculate_viral_score(popular, now=now) > calculate_viral_score(base, now=now)
     assert calculate_viral_score({**base, "hn_score": -2}, now=now) == calculate_viral_score(base, now=now)
+    assert calculate_viral_score({**base, "hn_score": "bad", "hn_comments": None}, now=now) == calculate_viral_score(base, now=now)
+
+
+def test_topic_score_uses_summary_and_does_not_match_inside_words() -> None:
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    base = {"title": "Dispatch update", "published_at": now.isoformat()}
+    summary_only = {**base, "summary": "Patch para uma vulnerabilidade crítica."}
+
+    assert calculate_viral_score(summary_only, now=now) > calculate_viral_score(base, now=now)
+    assert calculate_viral_score({**base, "title": "Dispatch update"}, now=now) == calculate_viral_score(base, now=now)
+    cve = {**base, "title": "CVE-2026-12345 security advisory"}
+    assert calculate_viral_score(cve, now=now) > calculate_viral_score(base, now=now)
 
 
 def test_database_persists_score_and_orders_pending_articles(tmp_path) -> None:
@@ -84,6 +96,22 @@ def test_database_migrates_existing_articles_table(tmp_path) -> None:
     assert {"viral_score", "viral_signals_json", "viral_score_updated_at"} <= columns
 
 
+def test_scoring_queue_includes_all_pending_articles_and_summaries(tmp_path) -> None:
+    db = Database(tmp_path / "large-queue.db")
+    for index in range(205):
+        db.upsert_article(
+            f"https://example.com/{index}",
+            f"Article {index}",
+            summary=f"Résumé {index}",
+            published_at="2026-12-21T00:00:00+00:00",
+        )
+
+    pending = db.list_pending_articles_for_scoring()
+
+    assert len(pending) == 205
+    assert pending[0]["summary"] == "Résumé 204"
+
+
 def test_hn_fetch_is_bounded_and_skips_unavailable_items() -> None:
     class Response:
         def __init__(self, value):
@@ -121,6 +149,20 @@ def test_hn_story_matches_normalized_url_or_exact_title() -> None:
     assert match_hn_story({"url": "http://example.com/security", "title": "Different"}, [story]) == story
     assert match_hn_story({"url": "https://other.example/article", "title": "Critical CVE patch released!"}, [story]) == story
     assert match_hn_story({"url": "https://other.example/article", "title": "Almost same"}, [story]) is None
+
+
+def test_hn_matching_prefers_any_exact_url_and_keeps_meaningful_query() -> None:
+    title_match = {"id": 1, "title": "Segurança crítica", "url": "https://other.example/story"}
+    url_match = {"id": 2, "title": "Different", "url": "https://news.example/item?id=2&utm_source=hn"}
+
+    assert match_hn_story(
+        {"title": "Segurança crítica", "url": "http://news.example/item?utm_campaign=x&id=2"},
+        [title_match, url_match],
+    ) == url_match
+    assert match_hn_story(
+        {"title": "Not the same title", "url": "https://news.example/item?id=1"},
+        [url_match],
+    ) is None
 
 
 def test_step_one_persists_hn_signals(monkeypatch, tmp_path) -> None:
@@ -165,3 +207,84 @@ def test_step_one_persists_hn_signals(monkeypatch, tmp_path) -> None:
         "hn_score": 60,
         "hn_comments": 12,
     }
+
+
+def test_step_one_preserves_social_signals_when_hn_is_unavailable(monkeypatch, tmp_path) -> None:
+    import src.pipeline as pipeline
+
+    feeds_path = tmp_path / "empty-feeds.yaml"
+    feeds_path.write_text("feeds: []\n", encoding="utf-8")
+    db = Database(tmp_path / "offline-hn.db")
+    db.upsert_article(
+        "https://news.example/security",
+        "Critical vulnerability patched",
+        summary="Security advisory",
+        published_at="2026-12-21T10:00:00+00:00",
+    )
+    article = db.list_pending_articles_for_scoring()[0]
+    db.set_article_viral_score(
+        article["id"], 52.0,
+        {"provider": "hacker_news", "hn_item_id": 99, "hn_score": 45, "hn_comments": 8},
+    )
+
+    def offline_fetcher():
+        raise RuntimeError("offline")
+
+    pipeline.step_1_ingest(db, feeds_path, engagement_fetcher=offline_fetcher)
+
+    updated = db.list_pending_articles_for_scoring()[0]
+    signals = json.loads(updated["viral_signals_json"])
+    assert signals["hn_item_id"] == 99
+    assert signals["hn_score"] == 45
+    assert signals["hn_comments"] == 8
+
+
+def test_run_pipeline_generates_only_top_n_pending_articles(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    import src.pipeline as pipeline
+    from src.ingest.rss_fetcher import ExtractedArticle
+
+    db = Database(tmp_path / "top-n.db")
+    for name, score in (("low", 10), ("high", 90), ("middle", 50)):
+        db.upsert_article(f"https://example.com/{name}", name, published_at="2026-12-21T00:00:00+00:00")
+        row = next(article for article in db.list_articles(limit=20) if article["title"] == name)
+        db.set_article_viral_score(row["id"], score, {})
+
+    monkeypatch.setattr(pipeline, "run_all_healthchecks", lambda: None)
+    monkeypatch.setattr(pipeline, "Database", lambda: db)
+    monkeypatch.setattr(pipeline, "step_1_ingest", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        pipeline,
+        "step_2_extract",
+        lambda url, **_kwargs: ExtractedArticle(
+            url=url,
+            final_url=url,
+            dominio="example.com",
+            titulo=url.rsplit("/", 1)[-1],
+            descricao="summary",
+            texto="article text",
+        ),
+    )
+    monkeypatch.setattr(pipeline, "evaluate_article_filter", lambda *_args: SimpleNamespace(approved=True, reason="test"))
+    monkeypatch.setattr(pipeline, "step_3_generate", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(pipeline, "step_4_validate", lambda draft, **_kwargs: (draft, [], object()))
+    generated: list[str] = []
+
+    def fake_export(database, article_id, *_args):
+        row = next(article for article in database.list_pending_articles_for_scoring() if article["id"] == article_id)
+        generated.append(row["title"])
+        path = tmp_path / f"{row['title']}.md"
+        path.write_text("post", encoding="utf-8")
+        database.mark_article_status(article_id, "processed")
+        return path
+
+    sent: list[str] = []
+    monkeypatch.setattr(pipeline, "step_5_export", fake_export)
+    monkeypatch.setattr(pipeline, "send_post_for_async_review", lambda path, **_kwargs: (sent.append(path.stem) or 1, "chat"))
+
+    result = pipeline.run_pipeline(top_n=2)
+
+    assert result is not None
+    assert generated == ["high", "middle"]
+    assert sent == ["high", "middle"]

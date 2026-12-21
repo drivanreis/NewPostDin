@@ -624,3 +624,59 @@ def test_telegram_review_card_shows_viral_score(tmp_path: Path, monkeypatch) -> 
 
     assert message_id == 123
     assert calls[0]["text"].startswith("📊 Relevância: 76.5/100 • HN 60 pontos, 12 comentários")
+
+
+def test_review_pending_posts_sends_top_n_by_score(tmp_path: Path, monkeypatch) -> None:
+    import src.review.telegram_bot as tg_mod
+
+    output = tmp_path / "output"
+    output.mkdir()
+    for name in ("low", "high", "middle", "deferred"):
+        (output / f"{name}.md").write_text(f"# {name}\n\n---\n\nPost.", encoding="utf-8")
+
+    scores = {
+        "low.md": (10.0, 1, "ready"),
+        "high.md": (90.0, 2, "ready"),
+        "middle.md": (50.0, 3, "ready"),
+        "deferred.md": (100.0, 4, "deferred"),
+    }
+
+    class FakeDatabase:
+        def get_post_by_filename(self, filename):
+            score, post_id, status = scores[filename]
+            return {"id": post_id, "viral_score": score, "viral_signals_json": "{}", "status": status}
+
+    sent: list[str] = []
+    monkeypatch.setenv("TOP_N_PER_CYCLE", "2")
+    monkeypatch.setattr(tg_mod, "_load_telegram_config", lambda: ("token", "chat"))
+    monkeypatch.setattr(tg_mod, "_send_for_review", lambda _client, _token, _chat, path, **_kwargs: sent.append(path.name) or 1)
+    monkeypatch.setattr(tg_mod, "_poll_until_resolved", lambda *_args, **_kwargs: None)
+
+    reviewed = tg_mod.review_pending_posts(output, db=FakeDatabase())
+
+    assert reviewed == 2
+    assert sent == ["high.md", "middle.md"]
+
+
+def test_telegram_card_ignores_nonfinite_score_and_malformed_hn_values(tmp_path: Path, monkeypatch) -> None:
+    import src.review.telegram_bot as tg_mod
+
+    md_path = tmp_path / "malformed.md"
+    md_path.write_text("# Test\n\n---\n\nPost.", encoding="utf-8")
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        tg_mod,
+        "_tg_call",
+        lambda _client, _token, _method, payload, **_kwargs: sent.append(payload) or {"result": {"message_id": 1}},
+    )
+
+    tg_mod._send_for_review(
+        None,
+        "token",
+        "chat",
+        md_path,
+        viral_score=float("nan"),
+        viral_signals_json='{"hn_item_id":77,"hn_score":"bad","hn_comments":null}',
+    )
+
+    assert "Relevância" not in sent[0]["text"]

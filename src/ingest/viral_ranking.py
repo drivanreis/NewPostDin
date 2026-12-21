@@ -56,13 +56,30 @@ def _recency_score(article: dict[str, Any], now: datetime) -> float:
 
 def _topic_score(article: dict[str, Any]) -> float:
     text = _normalise_text(f"{article.get('title', '')} {article.get('summary', '')}")
-    matched_groups = sum(any(term in text for term in group) for group in _TOPIC_GROUPS)
+    matched_groups = 0
+    for group in _TOPIC_GROUPS:
+        if any(
+            re.search(
+                rf"(?<![a-z0-9]){re.escape(term)}"
+                + ("" if term.endswith("-") else r"(?![a-z0-9])"),
+                text,
+            )
+            for term in group
+        ):
+            matched_groups += 1
     return TOPIC_WEIGHT * matched_groups / len(_TOPIC_GROUPS)
 
 
+def _nonnegative_int(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _social_score(article: dict[str, Any]) -> float:
-    points = max(0, int(article.get("hn_score", 0) or 0))
-    comments = max(0, int(article.get("hn_comments", 0) or 0))
+    points = _nonnegative_int(article.get("hn_score", 0))
+    comments = _nonnegative_int(article.get("hn_comments", 0))
     engagement = points + comments * 0.5
     # Log scaling prevents a few viral stories from erasing all other signals.
     return SOCIAL_WEIGHT * min(1.0, math.log1p(engagement) / math.log1p(1000.0))

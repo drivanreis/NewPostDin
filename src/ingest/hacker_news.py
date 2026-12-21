@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
 
 HN_API_BASE = "https://hacker-news.firebaseio.com/v0"
 HN_STORY_LIMIT = 30
-HN_TIMEOUT_SECONDS = 5.0
+HN_TIMEOUT_SECONDS = 3.0
+HN_FETCH_WORKERS = 6
+logger = logging.getLogger(__name__)
 
 
 def fetch_hn_stories(
@@ -30,16 +35,20 @@ def fetch_hn_stories(
         item_ids = response.json()
         if not isinstance(item_ids, list):
             return []
-        stories: list[dict[str, Any]] = []
-        for item_id in item_ids[:safe_limit]:
-            if not isinstance(item_id, int) or item_id <= 0:
-                continue
+        valid_ids = [item_id for item_id in item_ids[:safe_limit] if isinstance(item_id, int) and item_id > 0]
+
+        def fetch_story(item_id: int) -> dict[str, Any] | None:
             try:
-                item_response = http_client.get(f"{HN_API_BASE}/item/{item_id}.json")
+                if owns_client:
+                    with httpx.Client(timeout=HN_TIMEOUT_SECONDS, follow_redirects=False) as story_client:
+                        item_response = story_client.get(f"{HN_API_BASE}/item/{item_id}.json")
+                else:
+                    item_response = http_client.get(f"{HN_API_BASE}/item/{item_id}.json")
                 item_response.raise_for_status()
                 item = item_response.json()
-            except (httpx.HTTPError, ValueError):
-                continue
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.debug("Skipping unavailable Hacker News item %s: %s", item_id, exc)
+                return None
             if (
                 isinstance(item, dict)
                 and item.get("type") == "story"
@@ -47,7 +56,15 @@ def fetch_hn_stories(
                 and not item.get("dead")
                 and isinstance(item.get("title"), str)
             ):
-                stories.append(item)
+                return item
+            return None
+
+        if owns_client:
+            with ThreadPoolExecutor(max_workers=HN_FETCH_WORKERS) as executor:
+                fetched = list(executor.map(fetch_story, valid_ids))
+        else:
+            fetched = [fetch_story(item_id) for item_id in valid_ids]
+        stories = [story for story in fetched if story is not None]
         return stories
     finally:
         if owns_client:
@@ -61,13 +78,21 @@ def _normalise_url(value: object) -> str:
         if parsed.scheme not in ("http", "https") or not host:
             return ""
         path = re.sub(r"/+", "/", parsed.path).rstrip("/")
-        return f"{host}{path}"
+        query = [
+            (key, val)
+            for key, val in parse_qsl(parsed.query, keep_blank_values=True)
+            if not key.casefold().startswith("utm_")
+            and key.casefold() not in {"fbclid", "gclid", "mc_cid", "mc_eid"}
+        ]
+        return f"{host}{path}" + (f"?{urlencode(sorted(query))}" if query else "")
     except ValueError:
         return ""
 
 
 def _normalise_title(value: object) -> str:
-    return " ".join(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    plain = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return " ".join(re.findall(r"[a-z0-9]+", plain))
 
 
 def match_hn_story(article: dict[str, Any], stories: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -75,9 +100,14 @@ def match_hn_story(article: dict[str, Any], stories: list[dict[str, Any]]) -> di
     article_url = _normalise_url(article.get("url"))
     article_title = _normalise_title(article.get("title"))
     for story in stories:
+        if not isinstance(story, dict):
+            continue
         story_url = _normalise_url(story.get("url"))
         if article_url and story_url == article_url:
             return story
+    for story in stories:
+        if not isinstance(story, dict):
+            continue
         story_title = _normalise_title(story.get("title"))
         if article_title and story_title == article_title:
             return story

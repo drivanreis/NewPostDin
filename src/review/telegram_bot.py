@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -27,6 +28,22 @@ POLL_TIMEOUT_S = 30
 TELEGRAM_MAX_TEXT = 4096
 
 _HEADER_RE = re.compile(r"\A#[^\n]*\n[\s\S]*?\n---\s*\n+")
+
+
+def _safe_viral_score(value: object) -> float | None:
+    """Return a finite score or None for absent, malformed or non-finite values."""
+    if value is None:
+        return None
+    try:
+        score = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return score if math.isfinite(score) else None
+
+
+def _row_viral_score(row: dict[str, Any] | None) -> float | None:
+    """Return a valid persisted score, treating absent/legacy values as unknown."""
+    return _safe_viral_score(row.get("viral_score")) if row else None
 
 
 class TelegramReviewError(RuntimeError):
@@ -111,8 +128,9 @@ def _send_for_review(
     reject_cb = f"reject:{file_id}"
 
     score_line = ""
+    viral_score = _safe_viral_score(viral_score)
     if viral_score is not None:
-        score_line = f"📊 Relevância: {max(0.0, min(100.0, float(viral_score))):.1f}/100"
+        score_line = f"📊 Relevância: {max(0.0, min(100.0, viral_score)):.1f}/100"
         try:
             signals = json.loads(viral_signals_json or "{}")
         except (TypeError, ValueError):
@@ -120,8 +138,14 @@ def _send_for_review(
         if not isinstance(signals, dict):
             signals = {}
         if signals.get("hn_item_id"):
-            points = max(0, int(signals.get("hn_score", 0) or 0))
-            comments = max(0, int(signals.get("hn_comments", 0) or 0))
+            try:
+                points = max(0, int(signals.get("hn_score", 0) or 0))
+            except (TypeError, ValueError, OverflowError):
+                points = 0
+            try:
+                comments = max(0, int(signals.get("hn_comments", 0) or 0))
+            except (TypeError, ValueError, OverflowError):
+                comments = 0
             score_line += f" • HN {points} pontos, {comments} comentários"
         score_line += "\n\n"
     text = f"{score_line}{body}"[:TELEGRAM_MAX_TEXT]
@@ -375,7 +399,7 @@ def send_post_for_async_review(
             token,
             chat_id,
             md_path,
-            viral_score=float(row["viral_score"]) if row else None,
+            viral_score=_row_viral_score(row),
             viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
         )
 
@@ -486,36 +510,51 @@ def review_post_file(md_path: Path, db: Database | None = None) -> None:
             token,
             chat_id,
             md_path,
-            viral_score=float(row["viral_score"]) if row else None,
+            viral_score=_row_viral_score(row),
             viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
         )
         _poll_until_resolved(client, token, chat_id, md_path.parent, database, pending_files)
 
 
 def review_pending_posts(output_dir: Path = DEFAULT_OUTPUT_DIR, db: Database | None = None) -> int:
-    """Envia todos os `.md` pendentes em `output/` para revisão e aguarda as decisões."""
+    """Envia até Top N `.md` em ordem de viralidade e aguarda decisões."""
     if not output_dir.exists():
         logger.info("Pasta %s não existe; nada para revisar.", output_dir)
         return 0
 
-    files = sorted(p for p in output_dir.glob("*.md") if p.is_file())
+    database = db or Database()
+    ranked_files: list[tuple[float, int, Path, dict[str, Any] | None]] = []
+    for path in output_dir.glob("*.md"):
+        if not path.is_file():
+            continue
+        row = database.get_post_by_filename(path.name)
+        if row and row.get("status") in {"awaiting_telegram", "deferred", "published", "rejected"}:
+            continue
+        score = _row_viral_score(row) or 0.0
+        ranked_files.append((score, int(row.get("id") or 0) if row else 0, path, row))
+    try:
+        top_n = max(1, min(20, int(os.getenv("TOP_N_PER_CYCLE", "3"))))
+    except ValueError:
+        top_n = 3
+    selected = sorted(ranked_files, key=lambda entry: (entry[0], entry[1]), reverse=True)[:top_n]
+    files = [entry[2] for entry in selected]
+    rows_by_filename = {entry[2].name: entry[3] for entry in selected}
     if not files:
         logger.info("Nenhum post pendente em %s para revisão.", output_dir)
         return 0
 
     token, chat_id = _load_telegram_config()
-    database = db or Database()
     pending_files: set[str] = set()
 
     with httpx.Client() as client:
         for md_path in files:
-            row = database.get_post_by_filename(md_path.name)
+            row = rows_by_filename[md_path.name]
             _send_for_review(
                 client,
                 token,
                 chat_id,
                 md_path,
-                viral_score=float(row["viral_score"]) if row else None,
+                viral_score=_row_viral_score(row),
                 viral_signals_json=str(row.get("viral_signals_json") or "{}") if row else "{}",
             )
             pending_files.add(md_path.name)

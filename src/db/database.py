@@ -125,6 +125,20 @@ class Database:
             ).fetchone()
             return dict(row) if row else None
 
+    def list_pending_articles_for_scoring(self) -> list[dict[str, Any]]:
+        """Lista todos os artigos pendentes com resumo para atualização do ranking."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, url, title, summary, published_at, created_at,
+                       viral_score, viral_signals_json
+                FROM articles
+                WHERE status = 'pending'
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def mark_article_status(self, article_id: int, status: str) -> None:
         """Atualiza o status de processamento de um artigo."""
         with self._connect() as conn:
@@ -535,7 +549,7 @@ class Database:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, url, title, source, published_at, status, created_at,
+                SELECT id, url, title, source, summary, published_at, status, created_at,
                        viral_score, viral_signals_json, viral_score_updated_at
                 FROM articles
                 ORDER BY viral_score DESC, id DESC
