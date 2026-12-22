@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "newpostdin.db"
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_STATE_ROOT = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or _PROJECT_ROOT)
+DEFAULT_DB_PATH = _STATE_ROOT / "data" / "newpostdin.db"
 
 
 class Database:
@@ -21,7 +24,8 @@ class Database:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        journal_mode = "DELETE" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "WAL"
+        conn.execute(f"PRAGMA journal_mode={journal_mode};")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 

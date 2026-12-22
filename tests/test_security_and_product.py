@@ -36,6 +36,134 @@ def test_headers_seguranca_e_rotas_principais() -> None:
     assert len(logo_resp.content) > 0
 
 
+def test_telegram_webhook_auth_mode_and_request_news(monkeypatch) -> None:
+    import src.web.app as web_app
+
+    monkeypatch.setenv("TELEGRAM_MODE", "webhook")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "webhook-secret-for-test")
+    monkeypatch.setattr(
+        web_app,
+        "process_telegram_webhook_update",
+        lambda update, output_dir: {"ok": True, "type": "request_news"},
+    )
+    monkeypatch.setattr(
+        web_app.pipeline_manager,
+        "start_real",
+        lambda: {"running": True, "status": "running"},
+    )
+
+    update = {"update_id": 123, "message": {"text": "/solicitar_news", "chat": {"id": 42}}}
+    with TestClient(web_app.app) as webhook_client:
+        denied = webhook_client.post("/telegram/webhook", json=update)
+        assert denied.status_code == 403
+
+        invalid_update = webhook_client.post(
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "webhook-secret-for-test"},
+            json={"message": {}},
+        )
+        assert invalid_update.status_code == 400
+
+        accepted = webhook_client.post(
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "webhook-secret-for-test"},
+            json=update,
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["type"] == "request_news"
+        assert accepted.json()["pipeline"]["running"] is True
+
+
+def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
+    monkeypatch.setenv("APP_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("APP_ADMIN_USERNAME", "owner")
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "a-long-test-password-123")
+    monkeypatch.setenv("APP_SESSION_SECRET", "session-secret-for-tests-at-least-32-chars")
+
+    with TestClient(app, follow_redirects=False) as auth_client:
+        assert auth_client.get("/").status_code == 303
+        assert auth_client.get("/login").status_code == 200
+        assert auth_client.get("/api/health").status_code == 401
+
+        bad_login = auth_client.post("/login", data={"username": "owner", "password": "wrong"})
+        assert bad_login.status_code == 401
+
+        good_login = auth_client.post(
+            "/login",
+            data={"username": "owner", "password": "a-long-test-password-123"},
+        )
+        assert good_login.status_code == 303
+        assert "newpostdin_session" in good_login.cookies
+        assert auth_client.get("/api/health").status_code == 200
+
+        logged_out = auth_client.post("/logout")
+        assert logged_out.status_code == 303
+        assert auth_client.get("/api/health").status_code == 401
+
+
+def test_telegram_set_webhook_uses_configured_public_url(monkeypatch) -> None:
+    import src.web.app as web_app
+
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_URL", "https://api.example.test/telegram/webhook")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "x" * 40)
+    calls = []
+    monkeypatch.setattr(
+        web_app,
+        "configure_telegram_webhook",
+        lambda url, secret: calls.append((url, secret)) or {"ok": True},
+    )
+
+    response = TestClient(web_app.app).post("/api/telegram/webhook/configure", json={})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+    assert calls == [("https://api.example.test/telegram/webhook", "x" * 40)]
+
+
+def test_api_gateway_host_and_origin_are_allowed_only_for_us_east_1(monkeypatch) -> None:
+    monkeypatch.delenv("APP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("APP_ALLOWED_ORIGINS", raising=False)
+    gateway_host = "abc123.execute-api.us-east-1.amazonaws.com"
+
+    allowed = client.get("/api/health", headers={"Host": gateway_host})
+    disallowed_region = client.get(
+        "/api/health", headers={"Host": "abc123.execute-api.us-west-2.amazonaws.com"}
+    )
+    allowed_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": f"https://{gateway_host}"},
+    )
+    disallowed_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": "https://attacker.execute-api.us-east-1.amazonaws.com"},
+    )
+
+    assert allowed.status_code == 200
+    assert disallowed_region.status_code == 403
+    assert allowed_origin.status_code != 403
+    assert disallowed_origin.status_code == 403
+
+
+def test_telegram_webhook_url_is_derived_from_validated_api_gateway_host(monkeypatch) -> None:
+    import src.web.app as web_app
+
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_URL", raising=False)
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "x" * 40)
+    calls = []
+    monkeypatch.setattr(
+        web_app,
+        "configure_telegram_webhook",
+        lambda url, secret: calls.append((url, secret)) or {"ok": True},
+    )
+    host = "abc123.execute-api.us-east-1.amazonaws.com"
+
+    response = TestClient(web_app.app).post(
+        "/api/telegram/webhook/configure", json={}, headers={"Host": host}
+    )
+
+    assert response.status_code == 200
+    assert calls == [(f"https://{host}/telegram/webhook", "x" * 40)]
+
+
 def test_bloqueio_dns_rebinding_e_csrf_cross_origin() -> None:
     bad_host = client.get("/api/health", headers={"Host": "evil.example:8000"})
     assert bad_host.status_code == 403

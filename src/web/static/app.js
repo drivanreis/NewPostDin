@@ -528,6 +528,9 @@ async function runSingleApiTest(service) {
     gemini: "/api/test/gemini",
     telegram: "/api/test/telegram",
     linkedin: "/api/test/linkedin",
+    bluesky: "/api/test/bluesky",
+    devto: "/api/test/devto",
+    x: "/api/test/x",
   };
   const payloads = {
     gemini: () => ({
@@ -541,6 +544,9 @@ async function runSingleApiTest(service) {
     linkedin: () => ({
       access_token: (document.getElementById("env-LINKEDIN_ACCESS_TOKEN")?.value || "").trim() || null,
     }),
+    bluesky: () => ({ handle: (document.getElementById("env-BLUESKY_HANDLE")?.value || "").trim() || null, app_password: (document.getElementById("env-BLUESKY_APP_PASSWORD")?.value || "").trim() || null }),
+    devto: () => ({ api_key: (document.getElementById("env-DEVTO_API_KEY")?.value || "").trim() || null }),
+    x: () => ({ api_key: (document.getElementById("env-X_API_KEY")?.value || "").trim() || null, api_secret: (document.getElementById("env-X_API_SECRET")?.value || "").trim() || null, access_token: (document.getElementById("env-X_ACCESS_TOKEN")?.value || "").trim() || null, access_token_secret: (document.getElementById("env-X_ACCESS_TOKEN_SECRET")?.value || "").trim() || null }),
   };
 
   const resultBox = document.getElementById(`result-test-${service}`);
@@ -578,7 +584,26 @@ async function runSingleApiTest(service) {
 
 document.getElementById("btn-test-gemini").addEventListener("click", () => runSingleApiTest("gemini"));
 document.getElementById("btn-test-telegram").addEventListener("click", () => runSingleApiTest("telegram"));
+document.getElementById("btn-set-telegram-webhook").addEventListener("click", async () => {
+  const button = document.getElementById("btn-set-telegram-webhook");
+  const result = document.getElementById("result-telegram-webhook");
+  button.disabled = true;
+  result.textContent = "Configurando o Telegram para enviar updates ao endpoint HTTPS...";
+  try {
+    const response = await apiJson("/api/telegram/webhook/configure", { method: "POST", body: "{}" });
+    result.textContent = response.message || "Webhook configurado.";
+    showToast("Webhook do Telegram configurado.", "ok");
+  } catch (err) {
+    result.textContent = `Erro: ${err.message}`;
+    showToast(err.message, "err");
+  } finally {
+    button.disabled = false;
+  }
+});
 document.getElementById("btn-test-linkedin").addEventListener("click", () => runSingleApiTest("linkedin"));
+document.getElementById("btn-test-bluesky").addEventListener("click", () => runSingleApiTest("bluesky"));
+document.getElementById("btn-test-devto").addEventListener("click", () => runSingleApiTest("devto"));
+document.getElementById("btn-test-x").addEventListener("click", () => runSingleApiTest("x"));
 
 /* ==================== ABA 3: FONTES RSS, DESCOBERTA IA E FILTROS ==================== */
 document.getElementById("btn-discover-feeds").addEventListener("click", async () => {

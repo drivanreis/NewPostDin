@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import base64
+import hashlib
+import hmac
 import threading
 import time
 from collections import deque
@@ -13,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
+from urllib.parse import quote, urlencode
 
 import feedparser
 import httpx
@@ -42,14 +46,15 @@ from src.review.telegram_bot import extract_post_body, reconcile_telegram_messag
 from src.validators.preflight import PostPreflightInput, preflight_post
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-ENV_PATH = ROOT_DIR / ".env"
+STATE_DIR = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or ROOT_DIR)
+ENV_PATH = STATE_DIR / ".env"
 GITIGNORE_PATH = ROOT_DIR / ".gitignore"
-FEEDS_PATH = ROOT_DIR / "config" / "feeds.yaml"
-EDITORIAL_PATH = ROOT_DIR / "config" / "editorial_voz.md"
-OUTPUT_DIR = ROOT_DIR / "output"
+FEEDS_PATH = STATE_DIR / "config" / "feeds.yaml"
+EDITORIAL_PATH = STATE_DIR / "config" / "editorial_voz.md"
+OUTPUT_DIR = STATE_DIR / "output"
 
 SECRET_KEYS: frozenset[str] = frozenset(
-    {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN"}
+    {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN", "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY", "X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET"}
 )
 
 DEFAULT_EDITORIAL_VOZ = """# Skill Editorial e Voz para LinkedIn
@@ -123,6 +128,13 @@ ENV_SCHEMA: list[dict[str, Any]] = [
         "default": "",
         "placeholder": "AQ...",
     },
+    {"key": "BLUESKY_HANDLE", "label": "Handle do Bluesky", "description": "Handle da conta Bluesky.", "type": "text", "required": False, "default": "", "placeholder": "usuario.bsky.social"},
+    {"key": "BLUESKY_APP_PASSWORD", "label": "App Password do Bluesky", "description": "Senha de aplicativo do Bluesky.", "type": "secret", "required": False, "default": "", "placeholder": "xxxx-xxxx-xxxx-xxxx"},
+    {"key": "DEVTO_API_KEY", "label": "API Key do Dev.to", "description": "API Key criada em Settings > Extensions.", "type": "secret", "required": False, "default": "", "placeholder": "API Key"},
+    {"key": "X_API_KEY", "label": "API Key do X", "description": "Credenciais OAuth 1.0a do Developer Portal.", "type": "secret", "required": False, "default": "", "placeholder": "API Key"},
+    {"key": "X_API_SECRET", "label": "API Secret do X", "description": "Credenciais OAuth 1.0a do Developer Portal.", "type": "secret", "required": False, "default": "", "placeholder": "API Secret"},
+    {"key": "X_ACCESS_TOKEN", "label": "Access Token do X", "description": "Credenciais OAuth 1.0a com Read and Write.", "type": "secret", "required": False, "default": "", "placeholder": "Access Token"},
+    {"key": "X_ACCESS_TOKEN_SECRET", "label": "Access Token Secret do X", "description": "Credenciais OAuth 1.0a com Read and Write.", "type": "secret", "required": False, "default": "", "placeholder": "Access Token Secret"},
     {
         "key": "LINKEDIN_DOMINIOS_BLOQUEADOS",
         "label": "Domínios internos bloqueados (opcional)",
@@ -403,7 +415,7 @@ class ApiTestResult(BaseModel):
     """Resultado estruturado de teste de conexão contra uma API externa."""
 
     ok: bool
-    service: Literal["gemini", "telegram", "linkedin"]
+    service: Literal["gemini", "telegram", "linkedin", "bluesky", "devto", "x"]
     status_code: int | None = None
     latency_ms: int
     message: str
@@ -797,6 +809,73 @@ def test_linkedin_connection(
         message="Conectado",
         details=f"Perfil: {name} (sub={sub}).",
     )
+
+
+def _test_result(service: str, started: float, ok: bool, status: int | None, message: str, details: str) -> ApiTestResult:
+    return ApiTestResult(ok=ok, service=service, status_code=status, latency_ms=int((time.perf_counter() - started) * 1000), message=message, details=details)
+
+
+def test_bluesky_connection(handle_override: str | None = None, password_override: str | None = None, env_path: Path = ENV_PATH) -> ApiTestResult:
+    started = time.perf_counter()
+    handle = _resolve_effective_value("BLUESKY_HANDLE", handle_override, env_path)
+    password = _resolve_effective_value("BLUESKY_APP_PASSWORD", password_override, env_path)
+    if not handle or not password:
+        return _test_result("bluesky", started, False, None, "Credenciais ausentes", "Preencha BLUESKY_HANDLE e BLUESKY_APP_PASSWORD.")
+    try:
+        response = httpx.post("https://bsky.social/xrpc/com.atproto.server.createSession", json={"identifier": handle, "password": password}, timeout=20.0)
+    except httpx.HTTPError as exc:
+        return _test_result("bluesky", started, False, None, "Erro de conexão", f"Não foi possível conectar ao Bluesky: {exc}")
+    if response.status_code != 200:
+        return _test_result("bluesky", started, False, response.status_code, "Falha na autenticação", "Confira o handle e a App Password do Bluesky.")
+    data = response.json()
+    return _test_result("bluesky", started, bool(data.get("accessJwt") and data.get("did")), response.status_code, "Conectado" if data.get("accessJwt") and data.get("did") else "Resposta incompleta", f"Sessão autenticada para {data.get('handle') or handle}." if data.get("accessJwt") and data.get("did") else "A API não retornou os dados da sessão.")
+
+
+def test_devto_connection(api_key_override: str | None = None, env_path: Path = ENV_PATH) -> ApiTestResult:
+    started = time.perf_counter()
+    key = _resolve_effective_value("DEVTO_API_KEY", api_key_override, env_path)
+    if not key:
+        return _test_result("devto", started, False, None, "API Key ausente", "Preencha DEVTO_API_KEY.")
+    try:
+        response = httpx.get("https://dev.to/api/users/me", headers={"api-key": key}, timeout=20.0)
+    except httpx.HTTPError as exc:
+        return _test_result("devto", started, False, None, "Erro de conexão", f"Não foi possível conectar ao Dev.to: {exc}")
+    if response.status_code != 200:
+        return _test_result("devto", started, False, response.status_code, "Falha na autenticação", f"O endpoint de usuário autenticado retornou HTTP {response.status_code}. Confira DEVTO_API_KEY.")
+    data = response.json()
+    name = str(data.get("name") or data.get("username") or "Usuário autenticado")
+    return _test_result("devto", started, True, response.status_code, "Conectado", f"Perfil autenticado: {name}.")
+
+
+def test_x_connection(api_key_override: str | None = None, api_secret_override: str | None = None, access_token_override: str | None = None, access_token_secret_override: str | None = None, env_path: Path = ENV_PATH) -> ApiTestResult:
+    started = time.perf_counter()
+    keys = {
+        "oauth_consumer_key": _resolve_effective_value("X_API_KEY", api_key_override, env_path),
+        "oauth_consumer_secret": _resolve_effective_value("X_API_SECRET", api_secret_override, env_path),
+        "oauth_token": _resolve_effective_value("X_ACCESS_TOKEN", access_token_override, env_path),
+        "oauth_token_secret": _resolve_effective_value("X_ACCESS_TOKEN_SECRET", access_token_secret_override, env_path),
+    }
+    if not all(keys.values()):
+        return _test_result("x", started, False, None, "Credenciais ausentes", "Preencha X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN e X_ACCESS_TOKEN_SECRET.")
+    for value in keys.values():
+        if any(ch.isspace() or ch in "\r\n\0" for ch in value):
+            return _test_result("x", started, False, 400, "Credenciais inválidas", "As credenciais OAuth do X não podem conter espaços ou quebras de linha.")
+    url = "https://api.x.com/2/users/me"
+    oauth = {"oauth_consumer_key": keys["oauth_consumer_key"], "oauth_nonce": base64.b16encode(os.urandom(16)).decode().lower(), "oauth_signature_method": "HMAC-SHA1", "oauth_timestamp": str(int(time.time())), "oauth_token": keys["oauth_token"], "oauth_version": "1.0"}
+    encoded = lambda value: quote(str(value), safe="~-._")
+    params = "&".join(f"{encoded(k)}={encoded(v)}" for k, v in sorted(oauth.items()))
+    base = "&".join(("GET", encoded(url), encoded(params)))
+    signing_key = f"{encoded(keys['oauth_consumer_secret'])}&{encoded(keys['oauth_token_secret'])}"
+    oauth["oauth_signature"] = base64.b64encode(hmac.new(signing_key.encode(), base.encode(), hashlib.sha1).digest()).decode()
+    auth = "OAuth " + ", ".join(f'{encoded(k)}="{encoded(v)}"' for k, v in sorted(oauth.items()))
+    try:
+        response = httpx.get(url, headers={"Authorization": auth}, timeout=20.0)
+    except httpx.HTTPError as exc:
+        return _test_result("x", started, False, None, "Erro de conexão", f"Não foi possível conectar à API do X: {exc}")
+    if response.status_code != 200:
+        return _test_result("x", started, False, response.status_code, "Falha na autenticação", f"A API do X retornou HTTP {response.status_code}. Confira as quatro credenciais e a permissão Read and Write.")
+    data = response.json().get("data") or {}
+    return _test_result("x", started, bool(data.get("id")), response.status_code, "Conectado" if data.get("id") else "Resposta incompleta", f"Conta autenticada: @{data.get('username')}." if data.get("id") else "A API não retornou os dados do usuário.")
 
 
 class FeedEntry(BaseModel):

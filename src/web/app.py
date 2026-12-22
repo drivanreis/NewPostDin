@@ -3,22 +3,28 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import contextlib
+import hmac
+import json
 import logging
 import os
+import re
 import socket
 import sys
+import time
 import threading
+import uuid
 import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -30,7 +36,12 @@ from src.ingest.filters import (
     reset_default_filters,
     save_filters,
 )
-from src.review.telegram_bot import poll_telegram_updates_once, reconcile_telegram_messages
+from src.review.telegram_bot import (
+    configure_telegram_webhook,
+    poll_telegram_updates_once,
+    process_telegram_webhook_update,
+    reconcile_telegram_messages,
+)
 from src.web.services import (
     ENV_PATH,
     OUTPUT_DIR,
@@ -56,6 +67,9 @@ from src.web.services import (
     test_gemini_connection,
     test_linkedin_connection,
     test_telegram_connection,
+    test_bluesky_connection,
+    test_devto_connection,
+    test_x_connection,
     update_deferred_item,
 )
 
@@ -101,21 +115,25 @@ async def _telegram_polling_loop(stop_event: asyncio.Event) -> None:
 async def _lifespan(_app: FastAPI):
     install_secret_log_filter()
     attach_web_log_handler()
+    telegram_mode = (os.getenv("TELEGRAM_MODE") or "polling").strip().lower()
+    if telegram_mode not in {"polling", "webhook"}:
+        raise RuntimeError("TELEGRAM_MODE deve ser polling ou webhook.")
     try:
-        summary = await asyncio.to_thread(reconcile_telegram_messages, OUTPUT_DIR, None)
-        _listener_logger.info(
-            "Reconciliação inicial: promovidos=%d, órfãos=%d, removidos=%d, botões_limpos=%d.",
-            summary.get("promoted_deferred", 0),
-            summary.get("imported_orphans", 0),
-            summary.get("removed_stale_files", 0),
-            summary.get("telegram_buttons_cleared", 0),
-        )
+        if telegram_mode != "webhook":
+            summary = await asyncio.to_thread(reconcile_telegram_messages, OUTPUT_DIR, None)
+            _listener_logger.info(
+                "Reconciliação inicial: promovidos=%d, órfãos=%d, removidos=%d, botões_limpos=%d.",
+                summary.get("promoted_deferred", 0),
+                summary.get("imported_orphans", 0),
+                summary.get("removed_stale_files", 0),
+                summary.get("telegram_buttons_cleared", 0),
+            )
     except Exception as exc:
         _listener_logger.warning("Falha na reconciliação inicial: %s", sanitize_log_message(str(exc)))
 
     stop_event = asyncio.Event()
     listener_task: asyncio.Task[None] | None = None
-    if os.getenv("NEWPOSTDIN_DISABLE_LISTENER", "0") != "1":
+    if telegram_mode == "polling" and os.getenv("NEWPOSTDIN_DISABLE_LISTENER", "0") != "1":
         listener_task = asyncio.create_task(_telegram_polling_loop(stop_event))
     try:
         yield
@@ -135,6 +153,140 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 
+
+_SESSION_COOKIE = "newpostdin_session"
+_SESSION_TTL_SECONDS = 12 * 60 * 60
+
+
+def _admin_auth_required() -> bool:
+    return (os.getenv("APP_REQUIRE_AUTH") or "0").strip().lower() in {"1", "true", "yes"}
+
+
+def _valid_admin_session(request: Request) -> bool:
+    secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    token = request.cookies.get(_SESSION_COOKIE, "")
+    try:
+        timestamp_text, username, supplied_signature = token.split(".", 2)
+        timestamp = int(timestamp_text)
+    except (ValueError, AttributeError):
+        return False
+    expected_user = (os.getenv("APP_ADMIN_USERNAME") or "admin").strip()
+    if not secret or username != expected_user:
+        return False
+    now = int(time.time())
+    if timestamp > now or now - timestamp > _SESSION_TTL_SECONDS:
+        return False
+    payload = f"{timestamp}.{username}".encode("utf-8")
+    expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(supplied_signature, expected)
+
+
+def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
+    function_name = (os.getenv("AWS_LAMBDA_FUNCTION_NAME") or "").strip()
+    if not function_name:
+        return pipeline_manager.start_real()
+
+    database = Database()
+    state_key = f"telegram_pipeline_update_{update_id}"
+    if database.get_state(state_key).strip():
+        return {"running": True, "status": "queued", "duplicate": True}
+
+    import boto3
+
+    response = boto3.client("lambda").invoke(
+        FunctionName=function_name,
+        InvocationType="Event",
+        Payload=json.dumps({"newpostdin_worker": "run_pipeline", "update_id": update_id}).encode("utf-8"),
+    )
+    if int(response.get("StatusCode", 0)) != 202:
+        raise RuntimeError("AWS Lambda nÃ£o aceitou a tarefa do pipeline.")
+    database.set_state(state_key, "queued")
+    return {"running": True, "status": "queued", "update_id": update_id}
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page() -> str:
+    return """<!doctype html><html lang='pt-BR'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Entrar no NewPostDin</title><body><main><h1>NewPostDin</h1><form method='post' action='/login'><label>Usuário <input name='username' autocomplete='username' required></label><label>Senha <input name='password' type='password' autocomplete='current-password' required></label><button type='submit'>Entrar</button></form></main></body></html>"""
+
+
+@app.post("/login")
+async def login(request: Request) -> Any:
+    username = (os.getenv("APP_ADMIN_USERNAME") or "admin").strip()
+    password = os.getenv("APP_ADMIN_PASSWORD") or ""
+    secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    if not password or len(password) < 16 or len(secret) < 32:
+        return HTMLResponse("Autenticação não configurada corretamente.", status_code=503)
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    supplied_user = (form.get("username") or [""])[0]
+    supplied_password = (form.get("password") or [""])[0]
+    valid_user = hmac.compare_digest(supplied_user.encode("utf-8"), username.encode("utf-8"))
+    valid_password = hmac.compare_digest(supplied_password.encode("utf-8"), password.encode("utf-8"))
+    if not (valid_user and valid_password):
+        return HTMLResponse("Usuário ou senha inválidos.", status_code=401)
+    timestamp = int(time.time())
+    payload = f"{timestamp}.{username}".encode("utf-8")
+    signature = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    response = RedirectResponse("/", status_code=303)
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",", 1)[0].strip()
+    response.set_cookie(_SESSION_COOKIE, f"{timestamp}.{username}.{signature}", max_age=_SESSION_TTL_SECONDS, httponly=True, secure=forwarded_proto == "https", samesite="strict", path="/")
+    return response
+
+
+@app.post("/logout")
+async def logout() -> RedirectResponse:
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(_SESSION_COOKIE, path="/")
+    return response
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
+    """Recebe updates do Telegram com o token secreto configurado no webhook."""
+    mode = (os.getenv("TELEGRAM_MODE") or "polling").strip().lower()
+    if mode != "webhook":
+        raise HTTPException(status_code=409, detail="Webhook do Telegram não está habilitado.")
+
+    expected_secret = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    supplied_secret = (request.headers.get("X-Telegram-Bot-Api-Secret-Token") or "").strip()
+    if not expected_secret or not hmac.compare_digest(supplied_secret, expected_secret):
+        raise HTTPException(status_code=403, detail="Token secreto do webhook inválido.")
+
+    try:
+        update = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Corpo JSON inválido.") from exc
+    if not isinstance(update, dict) or not isinstance(update.get("update_id"), int):
+        raise HTTPException(status_code=400, detail="Update do Telegram inválido.")
+
+    try:
+        result = await asyncio.to_thread(process_telegram_webhook_update, update, OUTPUT_DIR)
+        if result.get("type") == "request_news":
+            result["pipeline"] = _enqueue_telegram_pipeline(int(update["update_id"]))
+        return result
+    except Exception as exc:
+        _listener_logger.exception("Falha ao processar update do webhook Telegram.")
+        raise HTTPException(status_code=503, detail="Não foi possível processar o update do Telegram.") from exc
+
+@app.post("/api/telegram/webhook/configure")
+def configure_telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
+    webhook_url = (os.getenv("TELEGRAM_WEBHOOK_URL") or "").strip()
+    if not webhook_url:
+        request_host = (request.headers.get("host") or "").strip().lower()
+        if _is_api_gateway_host(request_host):
+            webhook_url = f"https://{request_host}/telegram/webhook"
+    secret_token = (os.getenv("TELEGRAM_WEBHOOK_SECRET") or "").strip()
+    if not webhook_url or not secret_token:
+        raise HTTPException(status_code=503, detail="A URL e o segredo do webhook precisam estar configurados no ambiente.")
+    try:
+        result = configure_telegram_webhook(webhook_url, secret_token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        _listener_logger.warning("NÃ£o foi possÃ­vel configurar o webhook no Telegram.")
+        raise HTTPException(status_code=502, detail="O Telegram nÃ£o aceitou a configuraÃ§Ã£o do webhook.") from exc
+    return {"ok": bool(result.get("ok")), "webhook_url": webhook_url, "message": "Webhook do Telegram configurado."}
+
+
 _ALLOWED_HOSTS = frozenset(
     {f"{HOST}:{PORT}", HOST, f"localhost:{PORT}", "localhost", "testserver"}
 )
@@ -143,12 +295,23 @@ _ALLOWED_ORIGINS = frozenset(
 )
 
 
+def _is_api_gateway_host(host: str) -> bool:
+    return re.fullmatch(r"[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com", host) is not None
+
+
 @app.middleware("http")
 async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     """Bloqueia DNS rebinding, CSRF cross-origin e injeta headers defensivos."""
     host_header = (request.headers.get("host") or "").strip().lower()
-    if host_header and host_header not in _ALLOWED_HOSTS:
+    configured_hosts = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_HOSTS") or "").split(",") if item.strip()}
+    if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
         return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
+
+    if _admin_auth_required() and request.url.path not in {"/login", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
+        if not _valid_admin_session(request):
+            if request.url.path.startswith("/api/") or request.url.path == "/logout":
+                return JSONResponse(status_code=401, content={"detail": "Authentication required."})
+            return RedirectResponse("/login", status_code=303)
 
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
         sec_fetch = (request.headers.get("sec-fetch-site") or "").strip().lower()
@@ -156,20 +319,24 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
             return JSONResponse(status_code=403, content={"detail": "Requisição cross-site bloqueada."})
 
         origin = (request.headers.get("origin") or "").strip().lower()
-        if origin and origin not in _ALLOWED_ORIGINS:
+        configured_origins = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_ORIGINS") or "").split(",") if item.strip()}
+        api_gateway_origin = _is_api_gateway_host(host_header) and origin == f"https://{host_header}"
+        if origin and origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_origin:
             return JSONResponse(status_code=403, content={"detail": "Origem não autorizada."})
 
         referer = (request.headers.get("referer") or "").strip()
         if referer:
             parsed_ref = urlparse(referer)
             ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}"
-            if ref_origin not in _ALLOWED_ORIGINS:
+            api_gateway_referer = _is_api_gateway_host(host_header) and ref_origin == f"https://{host_header}"
+            if ref_origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_referer:
                 return JSONResponse(status_code=403, content={"detail": "Referer não autorizado."})
 
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > 0:
             ctype = (request.headers.get("content-type") or "").lower()
-            if "application/json" not in ctype:
+            is_login_form = request.url.path == "/login" and "application/x-www-form-urlencoded" in ctype
+            if "application/json" not in ctype and not is_login_form:
                 return JSONResponse(
                     status_code=415,
                     content={"detail": "Content-Type deve ser application/json."},
@@ -210,6 +377,22 @@ class TelegramDiscoverRequest(BaseModel):
 
 class LinkedInTestRequest(BaseModel):
     access_token: str | None = None
+
+
+class BlueskyTestRequest(BaseModel):
+    handle: str | None = None
+    app_password: str | None = None
+
+
+class DevtoTestRequest(BaseModel):
+    api_key: str | None = None
+
+
+class XTestRequest(BaseModel):
+    api_key: str | None = None
+    api_secret: str | None = None
+    access_token: str | None = None
+    access_token_secret: str | None = None
 
 
 class PipelineRunRequest(BaseModel):
@@ -309,7 +492,7 @@ async def run_pipeline_endpoint(req: PipelineRunRequest) -> dict[str, Any]:
     try:
         if effective_mode == "simulation":
             return await asyncio.to_thread(pipeline_manager.run_simulation)
-        state = pipeline_manager.start_real()
+        state = _enqueue_telegram_pipeline(uuid.uuid4().int)
         return {"ok": True, "mode": "real", "pipeline": state}
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -364,6 +547,24 @@ def test_telegram_endpoint(req: TelegramTestRequest | None = None) -> dict[str, 
 def test_linkedin_endpoint(req: LinkedInTestRequest | None = None) -> dict[str, Any]:
     body = req or LinkedInTestRequest()
     return test_linkedin_connection(token_override=body.access_token).model_dump()
+
+
+@app.post("/api/test/bluesky")
+def test_bluesky_endpoint(req: BlueskyTestRequest | None = None) -> dict[str, Any]:
+    body = req or BlueskyTestRequest()
+    return test_bluesky_connection(handle_override=body.handle, password_override=body.app_password).model_dump()
+
+
+@app.post("/api/test/devto")
+def test_devto_endpoint(req: DevtoTestRequest | None = None) -> dict[str, Any]:
+    body = req or DevtoTestRequest()
+    return test_devto_connection(api_key_override=body.api_key).model_dump()
+
+
+@app.post("/api/test/x")
+def test_x_endpoint(req: XTestRequest | None = None) -> dict[str, Any]:
+    body = req or XTestRequest()
+    return test_x_connection(body.api_key, body.api_secret, body.access_token, body.access_token_secret).model_dump()
 
 
 @app.post("/api/telegram/discover-chat")

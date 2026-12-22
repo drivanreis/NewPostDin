@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
@@ -20,7 +21,8 @@ from src.publish.linkedin_client import LinkedInError, publish_post
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "output"
+STATE_ROOT = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or PROJECT_ROOT)
+DEFAULT_OUTPUT_DIR = STATE_ROOT / "output"
 TELEGRAM_API_BASE = "https://api.telegram.org"
 POLL_TIMEOUT_S = 30
 TELEGRAM_MAX_TEXT = 4096
@@ -33,7 +35,7 @@ class TelegramReviewError(RuntimeError):
 
 
 def _load_telegram_config() -> tuple[str, str]:
-    load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
+    load_dotenv(dotenv_path=STATE_ROOT / ".env", override=False)
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
@@ -419,6 +421,58 @@ def poll_telegram_updates_once(
         return _run_with_client(client)
     with httpx.Client() as own_client:
         return _run_with_client(own_client)
+
+
+def process_telegram_webhook_update(
+    update: dict[str, Any],
+    output_dir: Path = DEFAULT_OUTPUT_DIR,
+    db: Database | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Processa uma atualizaÃ§Ã£o recebida via webhook sem chamar `getUpdates`."""
+    token, chat_id = _load_telegram_config()
+    database = db or Database()
+    callback = update.get("callback_query")
+    if callback:
+        own_client = client is None
+        http_client = client or httpx.Client()
+        try:
+            _handle_callback(http_client, token, chat_id, callback, output_dir, database, set())
+        finally:
+            if own_client:
+                http_client.close()
+        return {"ok": True, "type": "callback_query"}
+
+    message = update.get("message") or update.get("edited_message") or {}
+    message_chat_id = str((message.get("chat") or {}).get("id", ""))
+    if message_chat_id != str(chat_id):
+        return {"ok": True, "type": "ignored"}
+    text = str(message.get("text") or "").strip().lower()
+    command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
+    if command == "/solicitar_news":
+        return {"ok": True, "type": "request_news"}
+    return {"ok": True, "type": "ignored"}
+
+
+def configure_telegram_webhook(webhook_url: str, secret_token: str) -> dict[str, Any]:
+    """Aponta o bot para uma URL HTTPS e restringe updates aos tipos usados pelo app."""
+    parsed = urlparse(webhook_url.strip())
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError("A URL do webhook precisa ser uma URL HTTPS pÃºblica vÃ¡lida.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret_token or ""):
+        raise ValueError("O segredo do webhook precisa ter entre 32 e 256 caracteres seguros.")
+    token, _ = _load_telegram_config()
+    with httpx.Client() as client:
+        return _tg_call(
+            client,
+            token,
+            "setWebhook",
+            {
+                "url": webhook_url.strip(),
+                "secret_token": secret_token,
+                "allowed_updates": ["message", "callback_query"],
+            },
+        )
 
 
 def reconcile_telegram_messages(
