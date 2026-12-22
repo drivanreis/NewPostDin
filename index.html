@@ -4,43 +4,225 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="refresh" content="0; url=https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login">
-  <link rel="canonical" href="https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login">
-  <title>NewPostDin — Redirecionando</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      padding: 1.5rem;
-      text-align: center;
-    }
-    main { max-width: 28rem; }
-    h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
-    p { margin: 0 0 1rem; line-height: 1.5; }
-    a {
-      display: inline-block;
-      padding: 0.625rem 1.125rem;
-      border-radius: 0.375rem;
-      background: #0a66c2;
-      color: #fff;
-      text-decoration: none;
-      font-weight: 600;
-    }
-    a:hover, a:focus-visible { background: #004182; }
-  </style>
-  <script>
-    window.location.replace("https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login");
-  </script>
+  <meta name="description" content="Portal de acesso ao NewPostDin. A autenticação e a sessão segura ocorrem diretamente no backend HTTPS na AWS.">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="icon" type="image/jpeg" href="./logo.jpg">
+  <link rel="stylesheet" href="./assets/login.css">
+  <title>Entrar — NewPostDin</title>
 </head>
 <body>
-  <main>
-    <h1>Redirecionando para o NewPostDin…</h1>
-    <p>Se o redirecionamento automático não iniciar, clique no botão abaixo.</p>
-    <a href="https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login" rel="noopener noreferrer">Abrir painel NewPostDin</a>
+  <a class="skip-link" href="#conteudo-principal">Ir para o conteúdo principal</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./" aria-label="NewPostDin — Página inicial de acesso">
+        <img src="./logo.jpg" alt="" class="brand-logo" width="44" height="44" decoding="async">
+        <span class="brand-text">
+          <span class="brand-name">NewPostDin</span>
+          <span class="brand-tag">Curadoria RSS, redação com Gemini e revisão via Telegram</span>
+        </span>
+      </a>
+      <span class="env-pill" title="Conexão protegida por HTTPS no backend AWS">
+        <span class="env-dot" aria-hidden="true"></span>
+        Backend AWS HTTPS
+      </span>
+    </div>
+  </header>
+
+  <main id="conteudo-principal" class="page-main">
+    <section class="intro" aria-labelledby="titulo-apresentacao">
+      <h1 id="titulo-apresentacao">Acesso seguro ao painel editorial</h1>
+      <p class="intro-lead">
+        Entre para gerenciar feeds RSS, filtros, rascunhos em revisão e publicações.
+        Esta página estática no GitHub Pages apenas direciona você ao serviço autenticado na AWS.
+      </p>
+
+      <ul class="feature-list" aria-label="Princípios de segurança deste portal">
+        <li class="feature-item">
+          <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <div>
+            <strong>Validação exclusivamente no servidor</strong>
+            <span>Nenhuma senha, token ou sessão é emitida ou validada no navegador.</span>
+          </div>
+        </li>
+        <li class="feature-item">
+          <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <div>
+            <strong>Sessão protegida na mesma origem</strong>
+            <span>Cookies de sessão seguros (HttpOnly e SameSite=Strict) emitidos somente em HTTPS.</span>
+          </div>
+        </li>
+        <li class="feature-item">
+          <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M12 8v4"></path>
+            <path d="M12 16h.01"></path>
+          </svg>
+          <div>
+            <strong>Zero armazenamento local de credenciais</strong>
+            <span>Nenhum dado sensível é salvo em <code>localStorage</code> ou <code>sessionStorage</code>.</span>
+          </div>
+        </li>
+      </ul>
+
+      <p class="security-note">
+        <strong>Sobre o login atual:</strong> a rota confirmada do backend aceita usuário e senha
+        apenas na própria origem AWS. Por isso, este portal não envia sua senha entre domínios
+        nem simula provedores externos.
+      </p>
+    </section>
+
+    <section class="auth-card" aria-labelledby="titulo-card-login">
+      <div class="auth-card-head">
+        <h2 id="titulo-card-login">Entrar no NewPostDin</h2>
+        <p>Escolha a forma de acesso disponível hoje ou confira as opções planejadas.</p>
+      </div>
+
+      <div class="primary-panel" role="region" aria-labelledby="titulo-acesso-aws">
+        <div class="panel-title-row">
+          <h3 id="titulo-acesso-aws">Acesso com usuário e senha</h3>
+          <span class="badge badge-ok">Disponível</span>
+        </div>
+        <p class="panel-desc">
+          Você será direcionado à tela oficial de login do backend HTTPS na AWS, onde a sessão
+          administrativa é validada e criada com segurança.
+        </p>
+        <a
+          class="btn-primary-link"
+          href="https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login"
+          rel="noopener noreferrer"
+          aria-describedby="nota-endpoint-aws"
+        >
+          <span>Continuar para login seguro na AWS</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14"></path>
+            <path d="m12 5 7 7-7 7"></path>
+          </svg>
+        </a>
+        <p id="nota-endpoint-aws" class="endpoint-hint">
+          Destino: https://4ydc3bx6qi.execute-api.us-east-1.amazonaws.com/login
+        </p>
+      </div>
+
+      <div class="divider" role="separator"><span>Opções futuras</span></div>
+
+      <div class="future-email-group" role="region" aria-labelledby="titulo-email-senha">
+        <div class="panel-title-row">
+          <h3 id="titulo-email-senha">E-mail e senha (multiusuário)</h3>
+          <span class="badge badge-soon">Em breve</span>
+        </div>
+        <div class="field">
+          <label for="email-previa">E-mail</label>
+          <input
+            id="email-previa"
+            type="email"
+            placeholder="voce@empresa.com"
+            autocomplete="off"
+            disabled
+            aria-disabled="true"
+            aria-describedby="ajuda-email-em-breve"
+          >
+        </div>
+        <div class="field">
+          <label for="senha-previa">Senha</label>
+          <input
+            id="senha-previa"
+            type="password"
+            placeholder="Indisponível nesta tela estática"
+            autocomplete="off"
+            disabled
+            aria-disabled="true"
+            aria-describedby="ajuda-email-em-breve"
+          >
+        </div>
+        <p id="ajuda-email-em-breve" class="field-help">
+          O backend atual ainda não expõe rota de login por e-mail/senha nem envio cross-origin
+          a partir do GitHub Pages. Use o botão acima para entrar na AWS.
+        </p>
+      </div>
+
+      <div class="providers-section" role="region" aria-labelledby="titulo-outros-metodos">
+        <div class="panel-title-row">
+          <h3 id="titulo-outros-metodos">Outras formas de autenticação</h3>
+          <span class="badge badge-soon">Em breve</span>
+        </div>
+        <div class="provider-grid" role="group" aria-label="Métodos de login ainda não disponíveis">
+          <button type="button" class="provider-btn" disabled aria-disabled="true" aria-describedby="nota-em-breve">
+            <span class="provider-btn-label">
+              <svg class="provider-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.2-1.4 3.5-5.5 3.5-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3 14.6 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.2-.2-2H12z"/>
+              </svg>
+              <span>Google</span>
+            </span>
+            <span class="badge badge-soon">Em breve</span>
+          </button>
+
+          <button type="button" class="provider-btn" disabled aria-disabled="true" aria-describedby="nota-em-breve">
+            <span class="provider-btn-label">
+              <svg class="provider-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+                <path d="m22 7-10 6L2 7"></path>
+              </svg>
+              <span>Link / e-mail</span>
+            </span>
+            <span class="badge badge-soon">Em breve</span>
+          </button>
+
+          <button type="button" class="provider-btn" disabled aria-disabled="true" aria-describedby="nota-em-breve">
+            <span class="provider-btn-label">
+              <svg class="provider-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+                <path d="M12 18h.01"></path>
+              </svg>
+              <span>SMS</span>
+            </span>
+            <span class="badge badge-soon">Em breve</span>
+          </button>
+
+          <button type="button" class="provider-btn" disabled aria-disabled="true" aria-describedby="nota-em-breve">
+            <span class="provider-btn-label">
+              <svg class="provider-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+              </svg>
+              <span>WhatsApp</span>
+            </span>
+            <span class="badge badge-soon">Em breve</span>
+          </button>
+        </div>
+        <p id="nota-em-breve" class="field-help">
+          Estes métodos dependem de integrações e provedores no backend e ainda não estão ativos.
+        </p>
+      </div>
+
+      <details class="policy-details">
+        <summary>Regra de senha para cadastros e alterações futuras</summary>
+        <div class="policy-body">
+          <p>
+            O login atual aceita normalmente as senhas já existentes, pois a verificação é feita
+            pelo backend. A política abaixo será aplicada apenas em cadastros e alterações futuras:
+          </p>
+          <ul class="policy-list">
+            <li>Exatamente <strong>12 caracteres</strong>.</li>
+            <li>Pelo menos <strong>1 letra maiúscula</strong> (<code>A–Z</code>).</li>
+            <li>Pelo menos <strong>1 letra minúscula</strong> (<code>a–z</code>).</li>
+            <li>Pelo menos <strong>1 número</strong> (<code>0–9</code>).</li>
+            <li>Pelo menos <strong>1 caractere especial</strong> dentre <code>!</code>, <code>@</code>, <code>#</code> ou <code>$</code>.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>NewPostDin — Portal estático (GitHub Pages)</span>
+      <span>Autenticação e sessão gerenciadas exclusivamente pelo backend HTTPS na AWS.</span>
+    </div>
+  </footer>
 </body>
 </html>

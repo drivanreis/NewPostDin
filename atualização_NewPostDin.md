@@ -249,3 +249,14 @@ Próxima issue escolhida: #1, containerização segura, sem dependência externa
 - Corrigido o ciclo retirando referências `!Ref ServerlessHttpApi` do ambiente da Lambda. A validação Host/Origin aceita somente `*.execute-api.us-east-1.amazonaws.com` e a URL HTTPS do webhook é derivada do Host validado quando não há override local.
 - Testes: 29 passaram; `git diff --check` passou; CloudFormation `validate-template` passou.
 - Build v9 gerado com o código atual, dependências runtime, zero `.pyc` e arquivos centrais correspondentes ao worktree. O upload e a segunda criação da stack ainda estão pendentes nesta atualização.
+
+### Revalidação do ambiente e publicação web — 2026-12-22
+
+- Região padrão confirmada somente por leitura em `C:\Users\eu\.aws\config`: perfil `default` = `us-east-1`. O console estava visualmente selecionado em Ohio (`us-east-2`), onde a consulta CloudFormation retornou zero stacks; a stack do projeto foi verificada apenas na região padrão `us-east-1`.
+- Stack `NewPostDin-v2`: `CREATE_COMPLETE`; oito recursos do stack em `CREATE_COMPLETE`. Lambda `NewPostDin-v2-app`: `python3.12`, `Active`, `LastUpdateStatus=Successful`, timeout 900 s, memória 1024 MB. Nenhum valor de ambiente/segredo foi lido.
+- Verificação HTTP sem autenticação: `GET /` → 303; `GET /login` → 200. A rota de webhook não foi chamada e o pipeline de publicação não foi executado.
+- GitHub Pages está público, HTTPS obrigatório, origem na raiz de `feat/issue-7-aws-webhook`. Último build antes do portal novo: `pages build and deployment` success no commit `9c7d97a`; `https://drivanreis.github.io/NewPostDin/` responde 200. A URL com `newpostdin` minúsculo retorna 404.
+- Docker Desktop/Engine 29.10.2 ativos; `docker compose build` concluiu e gerou `newpostdin-newpostdin:latest` (361 MB). Nenhum container foi iniciado, pois o compose padrão executa o pipeline.
+- Suíte: 29 testes passaram com `--basetemp=.pytest-run-codex -p no:cacheprovider`. A execução padrão falha ao tentar varrer `%TEMP%` bloqueado pelo sandbox. Permanecem dois avisos de depreciação (Starlette/httpx e Mangum/event loop).
+- O portal de entrada responsivo está nos arquivos locais `index.html` e `assets/login.css`; será publicado pela atualização do GitHub Pages. Não houve alteração de stack AWS, configuração do Telegram, merge de PR ou início de publicação externa nesta revalidação.
+- Windows: popup do ActiveX coincide com WSLg no Windows 10 build `19045.3803`; `rdclientax.dll` existe e `GetTempPath2W` não está exportada. O Windows Update oferece KB5066791, mas a tentativa de download via WUA retornou `0x80240044` (privilégios de administrador requeridos). Não reiniciar até o usuário autorizar um horário.

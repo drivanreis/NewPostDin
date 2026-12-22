@@ -44,7 +44,9 @@ Não grave os valores desses segredos no repositório. As credenciais Gemini, Te
 
 ## GitHub Pages
 
-O redirecionador só pode receber o endpoint depois que o stack existir. Copie a saída `ApiEndpoint` para a página estática do repositório e publique-a em `https://drivanreis.github.io/newpostdin/`.
+O portal estático é publicado por GitHub Pages em `https://drivanreis.github.io/NewPostDin/` (o caminho `NewPostDin` usa maiúsculas). O botão de login aponta para a saída `ApiEndpoint` do stack. O caminho em minúsculas retorna 404.
+
+Estado verificado em 2026-12-22: a stack `NewPostDin-v2` está `CREATE_COMPLETE` na região `us-east-1`; `GET /` retorna 303 e `GET /login` retorna 200. GitHub Pages está configurado para publicar a raiz da branch `feat/issue-7-aws-webhook`. A URL pública permanece no redirecionador atual até o próximo build de Pages.
 
 ## Limites
 
