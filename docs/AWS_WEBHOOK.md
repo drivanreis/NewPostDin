@@ -11,6 +11,9 @@
 - A Lambda sincroniza SQLite, configuração, `.env` e rascunhos com o prefixo privado `newpostdin/state/` no bucket S3. No runtime Lambda, SQLite usa journal mode `DELETE`; o snapshot faz checkpoint e não envia arquivos `-wal`/`-shm`. O bucket usa SSE-S3 e bloqueio de acesso público.
 - Não há concorrência reservada porque a cota regional confirmada é 10; configurar concorrência reservada requer manter 100 execuções sem reserva. O lock serializa todo acesso ao snapshot, com indisponibilidade temporária de HTTP durante operações de até 900 segundos.
 - O painel exige uma sessão administrativa assinada quando `APP_REQUIRE_AUTH=1`. A sessão expira em 12 horas.
+- No primeiro acesso, `Admin/Admin` só abre o cadastro inicial de uma conta proprietária. O e-mail é verificado por um código SES; depois disso, cada login exige senha e código MFA enviado por e-mail. O cadastro é de uma única conta, sem RBAC ou usuários adicionais.
+- O parâmetro `AuthEmailFrom` deve apontar para uma identidade de e-mail SES verificada na mesma Região da Lambda. Em modo SES sandbox, o endereço destinatário também precisa estar verificado para o envio funcionar.
+- A senha da conta proprietária exige ao menos 8 caracteres, incluindo maiúscula, minúscula, número e um especial entre `!@#$`. O hash scrypt e desafios de código ficam no SQLite persistido pelo snapshot S3.
 
 ## Build do pacote
 
@@ -28,10 +31,9 @@ O objeto do pacote deve ser enviado ao bucket S3 existente antes do deploy e seu
 
 O template `template.yaml` configura `TELEGRAM_MODE=webhook`, a URL pública do webhook, o bucket de estado e a autenticação administrativa. Antes de abrir o painel, configure no ambiente/stack:
 
-- `AdminUsername` (padrão `admin`)
-- `AdminPassword` com pelo menos 16 caracteres
 - `SessionSecret` com pelo menos 32 caracteres aleatórios
 - `TelegramWebhookSecret` com 32–256 caracteres de `[A-Za-z0-9_-]`
+- `AuthEmailFrom` com uma identidade de remetente verificada no SES na Região selecionada.
 
 Não grave os valores desses segredos no repositório. As credenciais Gemini, Telegram e LinkedIn são inseridas pelo painel autenticado e ficam no `.env` persistido no bucket privado e criptografado.
 
@@ -44,7 +46,7 @@ Não grave os valores desses segredos no repositório. As credenciais Gemini, Te
 
 ## GitHub Pages
 
-O portal estático é publicado por GitHub Pages em `https://drivanreis.github.io/NewPostDin/` (o caminho `NewPostDin` usa maiúsculas). O botão de login aponta para a saída `ApiEndpoint` do stack. O caminho em minúsculas retorna 404.
+O portal estático é publicado por GitHub Pages em `https://drivanreis.github.io/NewPostDin/` (o caminho `NewPostDin` usa maiúsculas). A raiz redireciona automaticamente para `/login` no endpoint da API; o caminho em minúsculas retorna 404.
 
 Estado verificado em 2026-12-22: a stack `NewPostDin-v2` está `CREATE_COMPLETE` na região `us-east-1`; `GET /` retorna 303 e `GET /login` retorna 200. GitHub Pages está configurado para publicar a raiz da branch `feat/issue-7-aws-webhook`. A URL pública permanece no redirecionador atual até o próximo build de Pages.
 

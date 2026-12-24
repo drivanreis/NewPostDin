@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import contextlib
 import hmac
@@ -10,6 +12,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import time
@@ -156,6 +159,80 @@ app = FastAPI(
 
 _SESSION_COOKIE = "newpostdin_session"
 _SESSION_TTL_SECONDS = 12 * 60 * 60
+_BOOTSTRAP_COOKIE = "newpostdin_bootstrap"
+_CHALLENGE_COOKIE = "newpostdin_auth_challenge"
+_AUTH_OWNER_KEY = "auth.owner.v1"
+_AUTH_PENDING_ENROLLMENT_KEY = "auth.pending_enrollment.v1"
+_AUTH_CODE_TTL_SECONDS = 10 * 60
+
+
+def _auth_database() -> Database:
+    return Database()
+
+
+def _auth_owner() -> dict[str, str] | None:
+    raw = _auth_database().get_state(_AUTH_OWNER_KEY)
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) and value.get("email") else None
+
+
+def _password_valid(password: str) -> bool:
+    return (
+        len(password) >= 8
+        and re.search(r"[A-Z]", password) is not None
+        and re.search(r"[a-z]", password) is not None
+        and re.search(r"[0-9]", password) is not None
+        and re.search(r"[!@#$]", password) is not None
+    )
+
+
+def _password_hash(password: str, salt: str) -> str:
+    return hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+
+
+def _challenge_signature(purpose: str, nonce: str) -> str:
+    secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    return hmac.new(secret.encode("utf-8"), f"{purpose}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _valid_challenge_cookie(request: Request, purpose: str, cookie_name: str) -> str | None:
+    value = request.cookies.get(cookie_name, "")
+    try:
+        nonce, supplied = value.split(".", 1)
+    except ValueError:
+        return None
+    if not nonce or not hmac.compare_digest(supplied, _challenge_signature(purpose, nonce)):
+        return None
+    return nonce
+
+
+def _send_auth_code(recipient: str, code: str, purpose: str) -> None:
+    sender = (os.getenv("AUTH_EMAIL_FROM") or "").strip()
+    if not sender:
+        raise RuntimeError("AUTH_EMAIL_FROM não está configurado.")
+    import boto3
+
+    boto3.client("ses").send_email(
+        Source=sender,
+        Destination={"ToAddresses": [recipient]},
+        Message={
+            "Subject": {"Data": "Código de segurança do NewPostDin", "Charset": "UTF-8"},
+            "Body": {"Text": {"Data": f"Seu código para {purpose} no NewPostDin é {code}. Ele expira em 10 minutos.", "Charset": "UTF-8"}},
+        },
+    )
+
+
+def _new_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _code_digest(nonce: str, code: str) -> str:
+    return _challenge_signature(f"code:{nonce}", code)
 
 
 def _admin_auth_required() -> bool:
@@ -166,17 +243,20 @@ def _valid_admin_session(request: Request) -> bool:
     secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
     token = request.cookies.get(_SESSION_COOKIE, "")
     try:
-        timestamp_text, username, supplied_signature = token.split(".", 2)
+        timestamp_text, encoded_username, supplied_signature = token.split(".", 2)
         timestamp = int(timestamp_text)
-    except (ValueError, AttributeError):
+        padding = "=" * (-len(encoded_username) % 4)
+        username = base64.urlsafe_b64decode(encoded_username + padding).decode("utf-8")
+    except (ValueError, AttributeError, UnicodeDecodeError, binascii.Error):
         return False
-    expected_user = (os.getenv("APP_ADMIN_USERNAME") or "admin").strip()
+    owner = _auth_owner()
+    expected_user = (owner or {}).get("email") or "__no_owner_registered__"
     if not secret or username != expected_user:
         return False
     now = int(time.time())
     if timestamp > now or now - timestamp > _SESSION_TTL_SECONDS:
         return False
-    payload = f"{timestamp}.{username}".encode("utf-8")
+    payload = f"{timestamp_text}.{encoded_username}".encode("utf-8")
     expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(supplied_signature, expected)
 
@@ -205,31 +285,218 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 
 
 @app.get("/login", response_class=HTMLResponse)
-async def login_page() -> str:
-    return """<!doctype html><html lang='pt-BR'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Entrar no NewPostDin</title><body><main><h1>NewPostDin</h1><form method='post' action='/login'><label>Usuário <input name='username' autocomplete='username' required></label><label>Senha <input name='password' type='password' autocomplete='current-password' required></label><button type='submit'>Entrar</button></form></main></body></html>"""
+async def login_page(request: Request) -> str:
+    message = request.query_params.get("message", "")
+    return _render_login_page(message)
+
+
+def _render_login_page(message: str = "") -> str:
+    safe_message = (message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    message_html = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
+    return f"""<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/jpeg" href="/static/logo.jpg">
+  <link rel="stylesheet" href="/static/auth.css">
+  <title>Entrar — NewPostDin</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="NewPostDin">
+      <img class="brand-logo" src="/static/logo.jpg" alt="">
+      <span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span>
+    </a>
+    <span class="secure-pill"><i aria-hidden="true"></i>Backend AWS HTTPS</span>
+  </header>
+  <main class="auth-layout">
+    <section class="auth-intro">
+      <p class="eyebrow">PAINEL EDITORIAL</p>
+      <h1>Acesse seu espaço de trabalho</h1>
+      <p>Entre para gerenciar feeds RSS, filtros, rascunhos e publicações.</p>
+      <div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div>
+    </section>
+    <section class="auth-card" aria-labelledby="login-title">
+      <h2 id="login-title">Entrar no NewPostDin</h2>
+      <p class="card-intro">Use o e-mail verificado e sua senha.</p>
+      {message_html}
+      <form method="post" action="/login">
+        <label for="username">E-mail</label>
+        <input id="username" name="username" type="email" autocomplete="username" required>
+        <label for="password">Senha</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button class="primary-button" type="submit">Entrar</button>
+      </form>
+      <a class="secondary-button" href="/register">Cadastrar conta</a>
+      <p class="auth-footnote">Sua sessão é protegida e validada pelo backend.</p>
+    </section>
+  </main>
+</body>
+</html>"""
 
 
 @app.post("/login")
 async def login(request: Request) -> Any:
-    username = (os.getenv("APP_ADMIN_USERNAME") or "admin").strip()
-    password = os.getenv("APP_ADMIN_PASSWORD") or ""
-    secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
-    if not password or len(password) < 16 or len(secret) < 32:
-        return HTMLResponse("Autenticação não configurada corretamente.", status_code=503)
+    owner = _auth_owner()
     form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
-    supplied_user = (form.get("username") or [""])[0]
+    supplied_user = (form.get("username") or [""])[0].strip().lower()
     supplied_password = (form.get("password") or [""])[0]
-    valid_user = hmac.compare_digest(supplied_user.encode("utf-8"), username.encode("utf-8"))
-    valid_password = hmac.compare_digest(supplied_password.encode("utf-8"), password.encode("utf-8"))
-    if not (valid_user and valid_password):
-        return HTMLResponse("Usuário ou senha inválidos.", status_code=401)
-    timestamp = int(time.time())
-    payload = f"{timestamp}.{username}".encode("utf-8")
-    signature = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
-    response = RedirectResponse("/", status_code=303)
-    forwarded_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",", 1)[0].strip()
-    response.set_cookie(_SESSION_COOKIE, f"{timestamp}.{username}.{signature}", max_age=_SESSION_TTL_SECONDS, httponly=True, secure=forwarded_proto == "https", samesite="strict", path="/")
+    secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    if not secret or len(secret) < 32:
+        return HTMLResponse(_render_login_page("Autenticação não configurada corretamente."), status_code=503)
+
+    if owner is None:
+        if hmac.compare_digest(supplied_user, "admin") and hmac.compare_digest(supplied_password, "Admin"):
+            nonce = secrets.token_urlsafe(24)
+            response = RedirectResponse("/register", status_code=303)
+            response.set_cookie(_BOOTSTRAP_COOKIE, f"{nonce}.{_challenge_signature('bootstrap', nonce)}", max_age=600, httponly=True, secure=True, samesite="strict", path="/")
+            return response
+        return HTMLResponse(_render_login_page("Primeiro acesso: entre com Admin / Admin para cadastrar a conta proprietária."), status_code=401)
+
+    if supplied_user != owner["email"].lower():
+        return HTMLResponse(_render_login_page("E-mail ou senha inválidos."), status_code=401)
+    if not hmac.compare_digest(_password_hash(supplied_password, owner["salt"]), owner["password_hash"]):
+        return HTMLResponse(_render_login_page("E-mail ou senha inválidos."), status_code=401)
+
+    nonce = secrets.token_urlsafe(24)
+    code = _new_code()
+    pending = {"digest": _code_digest(nonce, code), "created_at": int(time.time()), "attempts": 0, "purpose": "login"}
+    _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
+    try:
+        await asyncio.to_thread(_send_auth_code, owner["email"], code, "entrar")
+    except Exception:
+        _auth_database().set_state(f"auth.challenge.{nonce}", "")
+        return HTMLResponse(_render_login_page("Não foi possível enviar o código de segurança. Tente novamente."), status_code=503)
+    response = RedirectResponse("/login/verify", status_code=303)
+    response.set_cookie(_CHALLENGE_COOKIE, f"{nonce}.{_challenge_signature('login', nonce)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
     return response
+
+
+@app.get("/register", response_class=HTMLResponse)
+async def register_page(request: Request) -> Any:
+    nonce = _valid_challenge_cookie(request, "bootstrap", _BOOTSTRAP_COOKIE)
+    if _auth_owner() is not None or nonce is None:
+        return RedirectResponse("/login?message=O+cadastro+s%C3%B3+fica+dispon%C3%ADvel+no+primeiro+acesso.", status_code=303)
+    return _render_register_page()
+
+
+@app.post("/register")
+async def register(request: Request) -> Any:
+    nonce = _valid_challenge_cookie(request, "bootstrap", _BOOTSTRAP_COOKIE)
+    if _auth_owner() is not None or nonce is None:
+        raise HTTPException(status_code=403, detail="Cadastro inicial não autorizado.")
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    email = (form.get("email") or [""])[0].strip().lower()
+    password = (form.get("password") or [""])[0]
+    repeated = (form.get("password_confirm") or [""])[0]
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        return HTMLResponse(_render_register_page("Informe um e-mail válido."), status_code=400)
+    if not _password_valid(password):
+        return HTMLResponse(_render_register_page("A senha precisa ter 8 caracteres, maiúscula, minúscula, número e um especial (!@#$)."), status_code=400)
+    if not hmac.compare_digest(password, repeated):
+        return HTMLResponse(_render_register_page("As senhas não coincidem."), status_code=400)
+
+    challenge = secrets.token_urlsafe(24)
+    code = _new_code()
+    salt = secrets.token_hex(16)
+    pending = {"email": email, "salt": salt, "password_hash": _password_hash(password, salt), "digest": _code_digest(challenge, code), "created_at": int(time.time()), "attempts": 0, "purpose": "enrollment"}
+    _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, json.dumps(pending))
+    try:
+        await asyncio.to_thread(_send_auth_code, email, code, "verificar o cadastro")
+    except Exception:
+        _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
+        return HTMLResponse(_render_register_page("O envio do código falhou. Verifique a configuração de e-mail e tente novamente."), status_code=503)
+    response = RedirectResponse("/register/verify", status_code=303)
+    response.set_cookie(_CHALLENGE_COOKIE, f"{challenge}.{_challenge_signature('enrollment', challenge)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
+    return response
+
+
+@app.get("/register/verify", response_class=HTMLResponse)
+async def register_verify_page(request: Request) -> Any:
+    if _valid_challenge_cookie(request, "enrollment", _CHALLENGE_COOKIE) is None:
+        return RedirectResponse("/login", status_code=303)
+    return _render_code_page("Confirmar e-mail", "Digite o código enviado para concluir o cadastro.", "/register/verify")
+
+
+@app.post("/register/verify")
+async def register_verify(request: Request) -> Any:
+    challenge = _valid_challenge_cookie(request, "enrollment", _CHALLENGE_COOKIE)
+    pending = _auth_database().get_state(_AUTH_PENDING_ENROLLMENT_KEY)
+    if challenge is None or not pending or _auth_owner() is not None:
+        raise HTTPException(status_code=403, detail="Cadastro expirado ou não autorizado.")
+    data = json.loads(pending)
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    code = (form.get("code") or [""])[0].strip()
+    if int(time.time()) - int(data["created_at"]) > _AUTH_CODE_TTL_SECONDS or int(data["attempts"]) >= 5:
+        _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
+        return HTMLResponse(_render_register_page("Código expirado. Recomece o cadastro pelo login."), status_code=410)
+    if not hmac.compare_digest(_code_digest(challenge, code), data["digest"]):
+        data["attempts"] += 1
+        _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, json.dumps(data))
+        return HTMLResponse(_render_code_page("Confirmar e-mail", "Código inválido. Confira a mensagem recebida.", "/register/verify", error=True), status_code=401)
+    owner = {key: data[key] for key in ("email", "salt", "password_hash")}
+    _auth_database().set_state(_AUTH_OWNER_KEY, json.dumps(owner))
+    _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
+    response = RedirectResponse("/", status_code=303)
+    _set_session_cookie(response, owner["email"])
+    response.delete_cookie(_BOOTSTRAP_COOKIE, path="/")
+    response.delete_cookie(_CHALLENGE_COOKIE, path="/")
+    return response
+
+
+@app.get("/login/verify", response_class=HTMLResponse)
+async def login_verify_page(request: Request) -> Any:
+    if _valid_challenge_cookie(request, "login", _CHALLENGE_COOKIE) is None:
+        return RedirectResponse("/login", status_code=303)
+    return _render_code_page("Verificação em duas etapas", "Digite o código de acesso enviado ao seu e-mail.", "/login/verify")
+
+
+@app.post("/login/verify")
+async def login_verify(request: Request) -> Any:
+    nonce = _valid_challenge_cookie(request, "login", _CHALLENGE_COOKIE)
+    raw = _auth_database().get_state(f"auth.challenge.{nonce}") if nonce else ""
+    if nonce is None or not raw:
+        return RedirectResponse("/login", status_code=303)
+    pending = json.loads(raw)
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    code = (form.get("code") or [""])[0].strip()
+    if int(time.time()) - int(pending["created_at"]) > _AUTH_CODE_TTL_SECONDS or int(pending["attempts"]) >= 5:
+        _auth_database().set_state(f"auth.challenge.{nonce}", "")
+        return RedirectResponse("/login?message=O+c%C3%B3digo+expirou.+Entre+novamente.", status_code=303)
+    if not hmac.compare_digest(_code_digest(nonce, code), pending["digest"]):
+        pending["attempts"] += 1
+        _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
+        return HTMLResponse(_render_code_page("Verificação em duas etapas", "Código inválido. Confira a mensagem recebida.", "/login/verify", error=True), status_code=401)
+    _auth_database().set_state(f"auth.challenge.{nonce}", "")
+    response = RedirectResponse("/", status_code=303)
+    owner = _auth_owner()
+    if owner is None:
+        return RedirectResponse("/login", status_code=303)
+    _set_session_cookie(response, owner["email"])
+    response.delete_cookie(_CHALLENGE_COOKIE, path="/")
+    return response
+
+
+def _set_session_cookie(response: Any, username: str) -> None:
+    timestamp = int(time.time())
+    payload_user = base64.urlsafe_b64encode(username.encode("utf-8")).decode("ascii").rstrip("=")
+    payload = f"{timestamp}.{payload_user}".encode("utf-8")
+    signature = hmac.new((os.getenv("APP_SESSION_SECRET") or "").strip().encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    response.set_cookie(_SESSION_COOKIE, f"{timestamp}.{payload_user}.{signature}", max_age=_SESSION_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
+
+
+def _render_register_page(message: str = "") -> str:
+    alert = f'<p class="auth-message" role="alert">{message}</p>' if message else ""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único para o administrador do NewPostDin. O e-mail será verificado antes de ativar a conta.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e verificar e-mail</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>"""
+
+
+def _render_code_page(title: str, description: str, action: str, error: bool = False) -> str:
+    alert = f'<p class="auth-message" role="alert">{description}</p>' if error else ""
+    help_text = "" if error else f"<p class=\"card-intro\">{description}</p>"
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>{title} — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por e-mail</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>{title}</h1><p>Confirme que você controla o e-mail associado à conta.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>{title}</h2>{alert}{help_text}<form method="post" action="{action}"><label for="code">Código de 6 dígitos</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{{6}}" autocomplete="one-time-code" maxlength="6" required><button class="primary-button" type="submit">Confirmar código</button></form></section></main></body></html>"""
 
 
 @app.post("/logout")
@@ -307,7 +574,7 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
         return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
 
-    if _admin_auth_required() and request.url.path not in {"/login", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
+    if _admin_auth_required() and request.url.path not in {"/login", "/login/verify", "/register", "/register/verify", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
         if not _valid_admin_session(request):
             if request.url.path.startswith("/api/") or request.url.path == "/logout":
                 return JSONResponse(status_code=401, content={"detail": "Authentication required."})

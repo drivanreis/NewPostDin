@@ -9,14 +9,6 @@ Parameters:
   CodeObjectKey:
     Type: String
     Description: S3 object key containing the built Lambda package ZIP.
-  AdminUsername:
-    Type: String
-    Default: admin
-  AdminPassword:
-    Type: String
-    NoEcho: true
-    MinLength: 16
-    Description: Set a password with at least 16 characters before opening the panel.
   SessionSecret:
     Type: String
     NoEcho: true
@@ -29,6 +21,9 @@ Parameters:
     MaxLength: 256
     AllowedPattern: '^[A-Za-z0-9_-]+$'
     Description: Telegram secret_token (32-256 characters from A-Z, a-z, 0-9, underscore or hyphen).
+  AuthEmailFrom:
+    Type: String
+    Description: Verified SES email identity in this selected Region, used to send enrollment and MFA codes.
 
 Resources:
   StateLockTable:
@@ -84,6 +79,10 @@ Resources:
                 Action:
                   - dynamodb:UpdateItem
                 Resource: !GetAtt StateLockTable.Arn
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${AuthEmailFrom}'
 
   AppLogGroup:
     Type: AWS::Logs::LogGroup
@@ -120,9 +119,8 @@ Resources:
           NEWPOSTDIN_STATE_BUCKET: !Ref ArtifactBucket
           NEWPOSTDIN_LOCK_TABLE: !Ref StateLockTable
           APP_REQUIRE_AUTH: '1'
-          APP_ADMIN_USERNAME: !Ref AdminUsername
-          APP_ADMIN_PASSWORD: !Ref AdminPassword
           APP_SESSION_SECRET: !Ref SessionSecret
+          AUTH_EMAIL_FROM: !Ref AuthEmailFrom
           TELEGRAM_MODE: webhook
           TELEGRAM_WEBHOOK_SECRET: !Ref TelegramWebhookSecret
       Events:
