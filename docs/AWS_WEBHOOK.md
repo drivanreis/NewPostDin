@@ -12,6 +12,7 @@
 - Não há concorrência reservada porque a cota regional confirmada é 10; configurar concorrência reservada requer manter 100 execuções sem reserva. O lock serializa todo acesso ao snapshot, com indisponibilidade temporária de HTTP durante operações de até 900 segundos.
 - O painel exige uma sessão administrativa assinada quando `APP_REQUIRE_AUTH=1`. A sessão expira em 12 horas.
 - No primeiro acesso, `Admin/Admin` só abre o cadastro inicial de uma conta proprietária. O formulário guarda e-mail, telefone internacional e senha; um código alfanumérico de seis caracteres confirma o acesso ao chat privado do bot Telegram já configurado. Depois disso, cada login exige senha e código MFA enviado ao mesmo chat. O cadastro é de uma única conta, sem RBAC ou usuários adicionais.
+- A tela de login oferece recuperação de senha para a conta proprietária. O proprietário informa o e-mail ou telefone cadastrado, confirma um código enviado ao chat privado do Telegram e define uma nova senha; o código expira em 10 minutos, aceita no máximo cinco tentativas, e sessões anteriores são invalidadas após a troca.
 - O e-mail e o telefone são identificadores/dados de contato da conta; o fluxo do bot comprova acesso ao chat privado do Telegram, não valida a posse da caixa postal nem do número telefônico.
 - A senha da conta proprietária exige ao menos 8 caracteres, incluindo maiúscula, minúscula, número e um especial entre `!@#$`. O hash scrypt e desafios de código ficam no SQLite persistido pelo snapshot S3.
 

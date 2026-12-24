@@ -165,6 +165,8 @@ _CHALLENGE_COOKIE = "newpostdin_auth_challenge"
 _AUTH_OWNER_KEY = "auth.owner.v1"
 _AUTH_PENDING_ENROLLMENT_KEY = "auth.pending_enrollment.v1"
 _AUTH_CODE_TTL_SECONDS = 10 * 60
+_PASSWORD_RESET_COOLDOWN_KEY = "auth.password_reset.last_requested_at"
+_PASSWORD_RESET_COOLDOWN_SECONDS = 60
 
 
 def _auth_database() -> Database:
@@ -257,6 +259,8 @@ def _valid_admin_session(request: Request) -> bool:
     now = int(time.time())
     if timestamp > now or now - timestamp > _SESSION_TTL_SECONDS:
         return False
+    if timestamp < int(owner.get("password_changed_at", 0)):
+        return False
     payload = f"{timestamp_text}.{encoded_username}".encode("utf-8")
     expected = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(supplied_signature, expected)
@@ -331,7 +335,7 @@ def _render_login_page(message: str = "") -> str:
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <button class="primary-button" type="submit">Entrar</button>
       </form>
-      <a class="secondary-button" href="/register">Cadastrar conta</a>
+      <a class="secondary-button" href="/password/recover">Recuperar senha</a>
       <p class="auth-footnote">Sua sessão é protegida e validada pelo backend.</p>
     </section>
   </main>
@@ -373,6 +377,123 @@ async def login(request: Request) -> Any:
         return HTMLResponse(_render_login_page("Não foi possível enviar o código de segurança. Tente novamente."), status_code=503)
     response = RedirectResponse("/login/verify", status_code=303)
     response.set_cookie(_CHALLENGE_COOKIE, f"{nonce}.{_challenge_signature('login', nonce)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
+    return response
+
+
+@app.get("/password/recover", response_class=HTMLResponse)
+async def password_recovery_page(request: Request) -> Any:
+    if _auth_owner() is None:
+        return RedirectResponse(
+            "/login?message=Conclua+o+cadastro+inicial+antes+de+recuperar+a+senha.",
+            status_code=303,
+        )
+    return _render_recovery_page(request.query_params.get("message", ""))
+
+
+@app.post("/password/recover")
+async def password_recovery(request: Request) -> Any:
+    owner = _auth_owner()
+    if owner is None:
+        return RedirectResponse(
+            "/login?message=Conclua+o+cadastro+inicial+antes+de+recuperar+a+senha.",
+            status_code=303,
+        )
+
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    identifier = (form.get("username") or [""])[0].strip()
+    normalized = identifier.lower()
+    owner_match = normalized == owner["email"].lower() or _normalize_phone(identifier) == owner.get("phone", "")
+    nonce = secrets.token_urlsafe(24)
+    code = _new_code()
+    now = int(time.time())
+    last_requested = _auth_database().get_state(_PASSWORD_RESET_COOLDOWN_KEY)
+    can_send = owner_match and (not last_requested or now - int(last_requested) >= _PASSWORD_RESET_COOLDOWN_SECONDS)
+    pending = {
+        "digest": _code_digest(nonce, code if can_send else _new_code()),
+        "created_at": now,
+        "attempts": 0,
+        "purpose": "password_reset",
+        "owner_match": can_send,
+    }
+    _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
+    if can_send:
+        _auth_database().set_state(_PASSWORD_RESET_COOLDOWN_KEY, str(now))
+        try:
+            await asyncio.to_thread(_send_auth_code, code, "recuperar a senha")
+        except Exception:
+            pending["owner_match"] = False
+            pending["digest"] = _code_digest(nonce, _new_code())
+            _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
+
+    response = RedirectResponse("/password/recover/verify", status_code=303)
+    response.set_cookie(
+        _CHALLENGE_COOKIE,
+        f"{nonce}.{_challenge_signature('password_reset', nonce)}",
+        max_age=_AUTH_CODE_TTL_SECONDS,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    return response
+
+
+@app.get("/password/recover/verify", response_class=HTMLResponse)
+async def password_recovery_verify_page(request: Request) -> Any:
+    nonce = _valid_challenge_cookie(request, "password_reset", _CHALLENGE_COOKIE)
+    pending = _auth_database().get_state(f"auth.challenge.{nonce}") if nonce else ""
+    if nonce is None or not pending:
+        return RedirectResponse("/password/recover", status_code=303)
+    return _render_password_reset_page()
+
+
+@app.post("/password/recover/verify")
+async def password_recovery_verify(request: Request) -> Any:
+    nonce = _valid_challenge_cookie(request, "password_reset", _CHALLENGE_COOKIE)
+    raw = _auth_database().get_state(f"auth.challenge.{nonce}") if nonce else ""
+    if nonce is None or not raw:
+        return RedirectResponse("/password/recover", status_code=303)
+
+    pending = json.loads(raw)
+    form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+    code = (form.get("code") or [""])[0].strip().upper()
+    password = (form.get("password") or [""])[0]
+    repeated = (form.get("password_confirm") or [""])[0]
+    if not _password_valid(password):
+        return HTMLResponse(
+            _render_password_reset_page("A senha precisa ter 8 caracteres, maiúscula, minúscula, número e um especial (!@#$)."),
+            status_code=400,
+        )
+    if not hmac.compare_digest(password, repeated):
+        return HTMLResponse(_render_password_reset_page("As senhas não coincidem."), status_code=400)
+    if int(time.time()) - int(pending["created_at"]) > _AUTH_CODE_TTL_SECONDS or int(pending["attempts"]) >= 5:
+        _auth_database().set_state(f"auth.challenge.{nonce}", "")
+        response = RedirectResponse("/password/recover?message=O+c%C3%B3digo+expirou.+Recomece+a+recupera%C3%A7%C3%A3o.", status_code=303)
+        response.delete_cookie(_CHALLENGE_COOKIE, path="/")
+        return response
+    if not hmac.compare_digest(_code_digest(nonce, code), pending["digest"]) or not pending.get("owner_match"):
+        pending["attempts"] += 1
+        _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
+        return HTMLResponse(
+            _render_password_reset_page("Código inválido. Confira a mensagem do bot no Telegram."),
+            status_code=401,
+        )
+
+    owner = _auth_owner()
+    if owner is None:
+        _auth_database().set_state(f"auth.challenge.{nonce}", "")
+        return RedirectResponse("/login", status_code=303)
+    salt = secrets.token_hex(16)
+    owner["salt"] = salt
+    owner["password_hash"] = _password_hash(password, salt)
+    owner["password_changed_at"] = int(time.time()) + 1
+    _auth_database().set_state(_AUTH_OWNER_KEY, json.dumps(owner))
+    _auth_database().set_state(f"auth.challenge.{nonce}", "")
+    response = RedirectResponse(
+        "/login?message=Senha+atualizada.+Entre+com+a+nova+senha.",
+        status_code=303,
+    )
+    response.delete_cookie(_CHALLENGE_COOKIE, path="/")
     return response
 
 
@@ -497,6 +618,18 @@ def _render_register_page(message: str = "") -> str:
     return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. A confirmação será enviada ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e receber código no Telegram</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>"""
 
 
+def _render_recovery_page(message: str = "") -> str:
+    safe_message = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    alert = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Recuperar senha — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por Telegram</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">RECUPERAÇÃO DE ACESSO</p><h1>Recupere sua senha</h1><p>Informe o e-mail ou telefone da conta proprietária. Enviaremos um código ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Recuperar senha</h2><p class="card-intro">A conta será localizada pelo e-mail ou telefone cadastrado.</p>{alert}<form method="post" action="/password/recover"><label for="username">E-mail ou telefone</label><input id="username" name="username" type="text" autocomplete="username" required><button class="primary-button" type="submit">Enviar código pelo Telegram</button></form><a class="secondary-button" href="/login">Voltar para entrar</a></section></main></body></html>"""
+
+
+def _render_password_reset_page(message: str = "") -> str:
+    safe_message = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    alert = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Definir nova senha — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por Telegram</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>Defina uma nova senha</h1><p>Use o código enviado pelo bot privado NewPostDin no Telegram e escolha uma senha segura.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Nova senha</h2>{alert}<form method="post" action="/password/recover/verify"><label for="code">Código de 6 letras e números</label><input id="code" name="code" type="text" inputmode="text" pattern="[A-Za-z0-9]{{6}}" autocomplete="one-time-code" autocapitalize="characters" maxlength="6" required><label for="password">Nova senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a nova senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Salvar nova senha</button></form></section></main></body></html>"""
+
+
 def _render_code_page(title: str, description: str, action: str, error: bool = False) -> str:
     alert = f'<p class="auth-message" role="alert">{description}</p>' if error else ""
     help_text = "" if error else f"<p class=\"card-intro\">{description}</p>"
@@ -578,7 +711,16 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
         return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
 
-    if _admin_auth_required() and request.url.path not in {"/login", "/login/verify", "/register", "/register/verify", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
+    public_auth_paths = {
+        "/login",
+        "/login/verify",
+        "/register",
+        "/register/verify",
+        "/password/recover",
+        "/password/recover/verify",
+        "/telegram/webhook",
+    }
+    if _admin_auth_required() and request.url.path not in public_auth_paths and not request.url.path.startswith("/static/"):
         if not _valid_admin_session(request):
             if request.url.path.startswith("/api/") or request.url.path == "/logout":
                 return JSONResponse(status_code=401, content={"detail": "Authentication required."})
@@ -606,8 +748,15 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > 0:
             ctype = (request.headers.get("content-type") or "").lower()
-            is_login_form = request.url.path == "/login" and "application/x-www-form-urlencoded" in ctype
-            if "application/json" not in ctype and not is_login_form:
+            is_auth_form = request.url.path in {
+                "/login",
+                "/login/verify",
+                "/register",
+                "/register/verify",
+                "/password/recover",
+                "/password/recover/verify",
+            } and "application/x-www-form-urlencoded" in ctype
+            if "application/json" not in ctype and not is_auth_form:
                 return JSONResponse(
                     status_code=415,
                     content={"detail": "Content-Type deve ser application/json."},
