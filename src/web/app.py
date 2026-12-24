@@ -44,6 +44,7 @@ from src.review.telegram_bot import (
     poll_telegram_updates_once,
     process_telegram_webhook_update,
     reconcile_telegram_messages,
+    send_telegram_auth_code,
 )
 from src.web.services import (
     ENV_PATH,
@@ -178,7 +179,7 @@ def _auth_owner() -> dict[str, str] | None:
         value = json.loads(raw)
     except (TypeError, ValueError):
         return None
-    return value if isinstance(value, dict) and value.get("email") else None
+    return value if isinstance(value, dict) and value.get("email") and value.get("phone") else None
 
 
 def _password_valid(password: str) -> bool:
@@ -211,24 +212,24 @@ def _valid_challenge_cookie(request: Request, purpose: str, cookie_name: str) ->
     return nonce
 
 
-def _send_auth_code(recipient: str, code: str, purpose: str) -> None:
-    sender = (os.getenv("AUTH_EMAIL_FROM") or "").strip()
-    if not sender:
-        raise RuntimeError("AUTH_EMAIL_FROM não está configurado.")
-    import boto3
-
-    boto3.client("ses").send_email(
-        Source=sender,
-        Destination={"ToAddresses": [recipient]},
-        Message={
-            "Subject": {"Data": "Código de segurança do NewPostDin", "Charset": "UTF-8"},
-            "Body": {"Text": {"Data": f"Seu código para {purpose} no NewPostDin é {code}. Ele expira em 10 minutos.", "Charset": "UTF-8"}},
-        },
-    )
+def _send_auth_code(code: str, purpose: str) -> None:
+    # The owner identity is the single Telegram chat configured for the editorial bot.
+    # Email and phone are account identifiers/contact data; verification is by possession
+    # of the preconfigured private Telegram chat, avoiding a paid mail delivery service.
+    send_telegram_auth_code(code, purpose)
 
 
 def _new_code() -> str:
-    return f"{secrets.randbelow(1_000_000):06d}"
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    digits = "0123456789"
+    chars = [secrets.choice(alphabet), secrets.choice(digits)]
+    chars.extend(secrets.choice(alphabet + digits) for _ in range(4))
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def _normalize_phone(value: str) -> str:
+    return re.sub(r"[^0-9+]", "", value)
 
 
 def _code_digest(nonce: str, code: str) -> str:
@@ -321,11 +322,11 @@ def _render_login_page(message: str = "") -> str:
     </section>
     <section class="auth-card" aria-labelledby="login-title">
       <h2 id="login-title">Entrar no NewPostDin</h2>
-      <p class="card-intro">Use o e-mail verificado e sua senha.</p>
+      <p class="card-intro">Use seu e-mail ou telefone e sua senha. O código de acesso será enviado ao bot privado do Telegram.</p>
       {message_html}
       <form method="post" action="/login">
-        <label for="username">E-mail</label>
-        <input id="username" name="username" type="email" autocomplete="username" required>
+        <label for="username">E-mail ou telefone</label>
+        <input id="username" name="username" type="text" autocomplete="username" required>
         <label for="password">Senha</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <button class="primary-button" type="submit">Entrar</button>
@@ -356,7 +357,7 @@ async def login(request: Request) -> Any:
             return response
         return HTMLResponse(_render_login_page("Primeiro acesso: entre com Admin / Admin para cadastrar a conta proprietária."), status_code=401)
 
-    if supplied_user != owner["email"].lower():
+    if supplied_user != owner["email"].lower() and _normalize_phone(supplied_user) != owner.get("phone", ""):
         return HTMLResponse(_render_login_page("E-mail ou senha inválidos."), status_code=401)
     if not hmac.compare_digest(_password_hash(supplied_password, owner["salt"]), owner["password_hash"]):
         return HTMLResponse(_render_login_page("E-mail ou senha inválidos."), status_code=401)
@@ -366,7 +367,7 @@ async def login(request: Request) -> Any:
     pending = {"digest": _code_digest(nonce, code), "created_at": int(time.time()), "attempts": 0, "purpose": "login"}
     _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
     try:
-        await asyncio.to_thread(_send_auth_code, owner["email"], code, "entrar")
+        await asyncio.to_thread(_send_auth_code, code, "entrar")
     except Exception:
         _auth_database().set_state(f"auth.challenge.{nonce}", "")
         return HTMLResponse(_render_login_page("Não foi possível enviar o código de segurança. Tente novamente."), status_code=503)
@@ -390,10 +391,13 @@ async def register(request: Request) -> Any:
         raise HTTPException(status_code=403, detail="Cadastro inicial não autorizado.")
     form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
     email = (form.get("email") or [""])[0].strip().lower()
+    phone = _normalize_phone((form.get("phone") or [""])[0].strip())
     password = (form.get("password") or [""])[0]
     repeated = (form.get("password_confirm") or [""])[0]
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
         return HTMLResponse(_render_register_page("Informe um e-mail válido."), status_code=400)
+    if not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone):
+        return HTMLResponse(_render_register_page("Informe o telefone no formato internacional, por exemplo +5511999999999."), status_code=400)
     if not _password_valid(password):
         return HTMLResponse(_render_register_page("A senha precisa ter 8 caracteres, maiúscula, minúscula, número e um especial (!@#$)."), status_code=400)
     if not hmac.compare_digest(password, repeated):
@@ -402,13 +406,13 @@ async def register(request: Request) -> Any:
     challenge = secrets.token_urlsafe(24)
     code = _new_code()
     salt = secrets.token_hex(16)
-    pending = {"email": email, "salt": salt, "password_hash": _password_hash(password, salt), "digest": _code_digest(challenge, code), "created_at": int(time.time()), "attempts": 0, "purpose": "enrollment"}
+    pending = {"email": email, "phone": phone, "salt": salt, "password_hash": _password_hash(password, salt), "digest": _code_digest(challenge, code), "created_at": int(time.time()), "attempts": 0, "purpose": "enrollment"}
     _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, json.dumps(pending))
     try:
-        await asyncio.to_thread(_send_auth_code, email, code, "verificar o cadastro")
+        await asyncio.to_thread(_send_auth_code, code, "confirmar o cadastro")
     except Exception:
         _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
-        return HTMLResponse(_render_register_page("O envio do código falhou. Verifique a configuração de e-mail e tente novamente."), status_code=503)
+        return HTMLResponse(_render_register_page("Não foi possível enviar o código ao bot do Telegram. Confira a configuração do bot e tente novamente."), status_code=503)
     response = RedirectResponse("/register/verify", status_code=303)
     response.set_cookie(_CHALLENGE_COOKIE, f"{challenge}.{_challenge_signature('enrollment', challenge)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
     return response
@@ -418,7 +422,7 @@ async def register(request: Request) -> Any:
 async def register_verify_page(request: Request) -> Any:
     if _valid_challenge_cookie(request, "enrollment", _CHALLENGE_COOKIE) is None:
         return RedirectResponse("/login", status_code=303)
-    return _render_code_page("Confirmar e-mail", "Digite o código enviado para concluir o cadastro.", "/register/verify")
+    return _render_code_page("Confirmar cadastro", "Digite o código enviado pelo bot privado no Telegram.", "/register/verify")
 
 
 @app.post("/register/verify")
@@ -436,8 +440,8 @@ async def register_verify(request: Request) -> Any:
     if not hmac.compare_digest(_code_digest(challenge, code), data["digest"]):
         data["attempts"] += 1
         _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, json.dumps(data))
-        return HTMLResponse(_render_code_page("Confirmar e-mail", "Código inválido. Confira a mensagem recebida.", "/register/verify", error=True), status_code=401)
-    owner = {key: data[key] for key in ("email", "salt", "password_hash")}
+        return HTMLResponse(_render_code_page("Confirmar cadastro", "Código inválido. Confira a mensagem do bot no Telegram.", "/register/verify", error=True), status_code=401)
+    owner = {key: data[key] for key in ("email", "phone", "salt", "password_hash")}
     _auth_database().set_state(_AUTH_OWNER_KEY, json.dumps(owner))
     _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
     response = RedirectResponse("/", status_code=303)
@@ -451,7 +455,7 @@ async def register_verify(request: Request) -> Any:
 async def login_verify_page(request: Request) -> Any:
     if _valid_challenge_cookie(request, "login", _CHALLENGE_COOKIE) is None:
         return RedirectResponse("/login", status_code=303)
-    return _render_code_page("Verificação em duas etapas", "Digite o código de acesso enviado ao seu e-mail.", "/login/verify")
+    return _render_code_page("Verificação em duas etapas", "Digite o código de acesso enviado pelo bot privado no Telegram.", "/login/verify")
 
 
 @app.post("/login/verify")
@@ -469,7 +473,7 @@ async def login_verify(request: Request) -> Any:
     if not hmac.compare_digest(_code_digest(nonce, code), pending["digest"]):
         pending["attempts"] += 1
         _auth_database().set_state(f"auth.challenge.{nonce}", json.dumps(pending))
-        return HTMLResponse(_render_code_page("Verificação em duas etapas", "Código inválido. Confira a mensagem recebida.", "/login/verify", error=True), status_code=401)
+        return HTMLResponse(_render_code_page("Verificação em duas etapas", "Código inválido. Confira a mensagem do bot no Telegram.", "/login/verify", error=True), status_code=401)
     _auth_database().set_state(f"auth.challenge.{nonce}", "")
     response = RedirectResponse("/", status_code=303)
     owner = _auth_owner()
@@ -490,13 +494,13 @@ def _set_session_cookie(response: Any, username: str) -> None:
 
 def _render_register_page(message: str = "") -> str:
     alert = f'<p class="auth-message" role="alert">{message}</p>' if message else ""
-    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único para o administrador do NewPostDin. O e-mail será verificado antes de ativar a conta.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e verificar e-mail</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>"""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. A confirmação será enviada ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e receber código no Telegram</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>"""
 
 
 def _render_code_page(title: str, description: str, action: str, error: bool = False) -> str:
     alert = f'<p class="auth-message" role="alert">{description}</p>' if error else ""
     help_text = "" if error else f"<p class=\"card-intro\">{description}</p>"
-    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>{title} — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por e-mail</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>{title}</h1><p>Confirme que você controla o e-mail associado à conta.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>{title}</h2>{alert}{help_text}<form method="post" action="{action}"><label for="code">Código de 6 dígitos</label><input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{{6}}" autocomplete="one-time-code" maxlength="6" required><button class="primary-button" type="submit">Confirmar código</button></form></section></main></body></html>"""
+    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>{title} — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por Telegram</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>{title}</h1><p>Digite o código de uso único enviado pelo bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>{title}</h2>{alert}{help_text}<form method="post" action="{action}"><label for="code">Código de 6 letras e números</label><input id="code" name="code" type="text" inputmode="text" pattern="[A-Za-z0-9]{{6}}" autocomplete="one-time-code" autocapitalize="characters" maxlength="6" required><button class="primary-button" type="submit">Confirmar código</button></form></section></main></body></html>"""
 
 
 @app.post("/logout")

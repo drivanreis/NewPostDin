@@ -11,8 +11,8 @@
 - A Lambda sincroniza SQLite, configuração, `.env` e rascunhos com o prefixo privado `newpostdin/state/` no bucket S3. No runtime Lambda, SQLite usa journal mode `DELETE`; o snapshot faz checkpoint e não envia arquivos `-wal`/`-shm`. O bucket usa SSE-S3 e bloqueio de acesso público.
 - Não há concorrência reservada porque a cota regional confirmada é 10; configurar concorrência reservada requer manter 100 execuções sem reserva. O lock serializa todo acesso ao snapshot, com indisponibilidade temporária de HTTP durante operações de até 900 segundos.
 - O painel exige uma sessão administrativa assinada quando `APP_REQUIRE_AUTH=1`. A sessão expira em 12 horas.
-- No primeiro acesso, `Admin/Admin` só abre o cadastro inicial de uma conta proprietária. O e-mail é verificado por um código SES; depois disso, cada login exige senha e código MFA enviado por e-mail. O cadastro é de uma única conta, sem RBAC ou usuários adicionais.
-- O parâmetro `AuthEmailFrom` deve apontar para uma identidade de e-mail SES verificada na mesma Região da Lambda. Em modo SES sandbox, o endereço destinatário também precisa estar verificado para o envio funcionar.
+- No primeiro acesso, `Admin/Admin` só abre o cadastro inicial de uma conta proprietária. O formulário guarda e-mail, telefone internacional e senha; um código alfanumérico de seis caracteres confirma o acesso ao chat privado do bot Telegram já configurado. Depois disso, cada login exige senha e código MFA enviado ao mesmo chat. O cadastro é de uma única conta, sem RBAC ou usuários adicionais.
+- O e-mail e o telefone são identificadores/dados de contato da conta; o fluxo do bot comprova acesso ao chat privado do Telegram, não valida a posse da caixa postal nem do número telefônico.
 - A senha da conta proprietária exige ao menos 8 caracteres, incluindo maiúscula, minúscula, número e um especial entre `!@#$`. O hash scrypt e desafios de código ficam no SQLite persistido pelo snapshot S3.
 
 ## Build do pacote
@@ -33,7 +33,7 @@ O template `template.yaml` configura `TELEGRAM_MODE=webhook`, a URL pública do 
 
 - `SessionSecret` com pelo menos 32 caracteres aleatórios
 - `TelegramWebhookSecret` com 32–256 caracteres de `[A-Za-z0-9_-]`
-- `AuthEmailFrom` com uma identidade de remetente verificada no SES na Região selecionada.
+- `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` configurados para o bot e o chat privado do proprietário, para enviar os códigos de cadastro e MFA.
 
 Não grave os valores desses segredos no repositório. As credenciais Gemini, Telegram e LinkedIn são inseridas pelo painel autenticado e ficam no `.env` persistido no bucket privado e criptografado.
 

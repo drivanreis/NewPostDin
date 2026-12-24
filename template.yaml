@@ -21,10 +21,6 @@ Parameters:
     MaxLength: 256
     AllowedPattern: '^[A-Za-z0-9_-]+$'
     Description: Telegram secret_token (32-256 characters from A-Z, a-z, 0-9, underscore or hyphen).
-  AuthEmailFrom:
-    Type: String
-    Description: Verified SES email identity in this selected Region, used to send enrollment and MFA codes.
-
 Resources:
   StateLockTable:
     Type: AWS::DynamoDB::Table
@@ -79,10 +75,6 @@ Resources:
                 Action:
                   - dynamodb:UpdateItem
                 Resource: !GetAtt StateLockTable.Arn
-              - Effect: Allow
-                Action:
-                  - ses:SendEmail
-                Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${AuthEmailFrom}'
 
   AppLogGroup:
     Type: AWS::Logs::LogGroup
@@ -120,7 +112,6 @@ Resources:
           NEWPOSTDIN_LOCK_TABLE: !Ref StateLockTable
           APP_REQUIRE_AUTH: '1'
           APP_SESSION_SECRET: !Ref SessionSecret
-          AUTH_EMAIL_FROM: !Ref AuthEmailFrom
           TELEGRAM_MODE: webhook
           TELEGRAM_WEBHOOK_SECRET: !Ref TelegramWebhookSecret
       Events:
