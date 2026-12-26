@@ -276,7 +276,9 @@ class _PipelineEnqueueError(RuntimeError):
 def _is_active_pipeline_stale(database: Database, now: int | None = None) -> bool:
     raw_ts = database.get_state("telegram_pipeline_active_at").strip()
     if not raw_ts or not raw_ts.isdigit():
-        return False
+        # Legacy queued/running entries written before timestamp tracking (or with
+        # corrupted values) must expire instead of wedging future runs forever.
+        return True
     current = int(time.time()) if now is None else now
     return (current - int(raw_ts)) > _PIPELINE_STALE_SECONDS
 
@@ -301,7 +303,7 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
     if active_state.startswith(("queued:", "running:")):
         if _is_active_pipeline_stale(database):
             _listener_logger.warning(
-                "Estado anterior %r expirou (>%ds); liberando para nova execução (update_id=%s).",
+                "Estado anterior %r expirou ou estava sem timestamp válido (>%ds); liberando para nova execução (update_id=%s).",
                 active_state,
                 _PIPELINE_STALE_SECONDS,
                 update_id,
@@ -349,14 +351,17 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
         )
     except Exception as exc:
         duration_ms = int((time.perf_counter() - started) * 1000)
-        err_code = ""
-        response_meta = getattr(exc, "response", None)
-        if isinstance(response_meta, dict):
-            err_code = str((response_meta.get("Error") or {}).get("Code") or "")
-        detail_parts = [exc.__class__.__name__]
-        if err_code:
-            detail_parts.append(err_code)
-        detail = sanitize_log_message(f"{'/'.join(detail_parts)}: {exc}")[:300]
+        if isinstance(exc, _PipelineEnqueueError):
+            detail = sanitize_log_message(str(exc))[:300]
+        else:
+            err_code = ""
+            response_meta = getattr(exc, "response", None)
+            if isinstance(response_meta, dict):
+                err_code = str((response_meta.get("Error") or {}).get("Code") or "")
+            detail_parts = [exc.__class__.__name__]
+            if err_code:
+                detail_parts.append(err_code)
+            detail = sanitize_log_message(f"{'/'.join(detail_parts)}: {exc}")[:300]
         database.set_state(state_key, "failed")
         database.set_state("telegram_pipeline_active", "failed")
         database.set_state("telegram_pipeline_last_error", detail)

@@ -134,8 +134,6 @@ def _load_and_validate_key(env_path: Path) -> str:
             "Defina GEMINI_API_KEY=AIzaSy... sem aspas nem espaços.",
         )
 
-    raw_value = raw_value.strip() if not any(ch.isspace() for ch in raw_value) else raw_value
-
     if any(ch.isspace() for ch in raw_value) or '"' in raw_value or "'" in raw_value:
         raise HealthcheckError(
             2,
