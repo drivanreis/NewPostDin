@@ -223,3 +223,81 @@ def test_enqueue_access_denied_marks_failed_and_returns_502(monkeypatch, tmp_pat
     status = web_app._pipeline_status()
     assert status["status"] == "error"
     assert "AccessDeniedException" in status["last_message"]
+
+
+def test_healthcheck_rejects_gemini_key_with_whitespace(monkeypatch, tmp_path: Path) -> None:
+    import src.agent.healthcheck as hc
+
+    empty_state = tmp_path / "empty-state"
+    empty_state.mkdir()
+    monkeypatch.setenv("NEWPOSTDIN_STATE_DIR", str(empty_state))
+    monkeypatch.setenv("GEMINI_API_KEY", " AIzaSyFakeKeyWithSpaces123456 ")
+
+    try:
+        hc.run_gemini_healthcheck()
+    except hc.HealthcheckError as exc:
+        assert exc.etapa == 2
+        assert "espaços" in str(exc)
+    else:
+        raise AssertionError("Expected HealthcheckError(2) for GEMINI_API_KEY with whitespace")
+
+
+def test_enqueue_non_202_does_not_double_wrap_enqueue_error(monkeypatch, tmp_path: Path) -> None:
+    import src.web.app as web_app
+
+    db = Database(tmp_path / "non202.db")
+    monkeypatch.setattr(web_app, "Database", lambda: db)
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "newpostdin-v2-app")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.delenv("APP_REQUIRE_AUTH", raising=False)
+
+    class Non202LambdaClient:
+        def invoke(self, **_kwargs):
+            return {"StatusCode": 500}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "boto3",
+        types.SimpleNamespace(client=lambda _service, region_name=None: Non202LambdaClient()),
+    )
+
+    resp = TestClient(web_app.app).post("/api/pipeline/run", json={"mode": "real"})
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "HTTP 500" in detail
+    assert "_PipelineEnqueueError" not in detail
+    assert db.get_state("telegram_pipeline_active") == "failed"
+    last_error = db.get_state("telegram_pipeline_last_error")
+    assert "HTTP 500" in last_error
+    assert "_PipelineEnqueueError" not in last_error
+
+
+def test_legacy_active_state_without_valid_timestamp_expires_and_recovers(monkeypatch, tmp_path: Path) -> None:
+    import src.web.app as web_app
+
+    db = Database(tmp_path / "legacy.db")
+    monkeypatch.setattr(web_app, "Database", lambda: db)
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "newpostdin-v2-app")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    class AcceptedLambdaClient:
+        def invoke(self, **_kwargs):
+            return {"StatusCode": 202}
+
+    monkeypatch.setitem(
+        sys.modules,
+        "boto3",
+        types.SimpleNamespace(client=lambda _service, region_name=None: AcceptedLambdaClient()),
+    )
+
+    for legacy_state, raw_ts, next_update_id in (
+        ("queued:10", "", 201),
+        ("running:11", "", 202),
+        ("running:12", "not-a-timestamp", 203),
+    ):
+        db.set_state("telegram_pipeline_active", legacy_state)
+        db.set_state("telegram_pipeline_active_at", raw_ts)
+        assert web_app._pipeline_status()["status"] == "error"
+        recovered = web_app._enqueue_telegram_pipeline(next_update_id)
+        assert recovered["status"] == "queued"
+        assert recovered["update_id"] == next_update_id
