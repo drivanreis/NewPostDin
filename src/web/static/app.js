@@ -90,10 +90,16 @@ function updatePipelineBanner(pipeline) {
   const running = Boolean(pipeline.running);
   btnSim.disabled = running;
   btnReal.disabled = running;
-  btnReal.textContent = running ? "Executando..." : "Executar Modo Real";
+  btnReal.textContent = !running
+    ? "Executar Modo Real"
+    : pipeline.status === "queued"
+      ? "Na fila..."
+      : "Executando...";
 
   const statusMap = {
     idle: ["badge-neutral", "Ocioso"],
+    queued: ["badge-warn", "Na fila"],
+    busy: ["badge-warn", "Ocupado"],
     running: ["badge-warn", "Executando"],
     success: ["badge-ok", "Concluído"],
     error: ["badge-err", "Falhou"],
@@ -213,7 +219,7 @@ async function loadDashboard() {
   try {
     const data = await apiJson("/api/dashboard");
     renderDashboardData(data);
-    if (data.pipeline.running) startLogPolling();
+    if (data.pipeline.running && data.pipeline.poll_logs !== false) startLogPolling();
   } catch (err) {
     showToast(`Erro ao carregar painel: ${err.message}`, "err");
   }
@@ -294,9 +300,17 @@ document.getElementById("btn-run-real").addEventListener("click", async () => {
       method: "POST",
       body: JSON.stringify({ mode: "real" }),
     });
-    updatePipelineBanner(res.pipeline);
-    startLogPolling();
-    showToast("Modo Real iniciado: gerando post e enviando ao Telegram.", "ok");
+    const pipeline = res.pipeline || {};
+    updatePipelineBanner(pipeline);
+    if (pipeline.status === "running" && pipeline.poll_logs !== false) startLogPolling();
+    if (pipeline.status === "busy") {
+      showToast(pipeline.last_message || "Já existe uma execução em andamento na AWS.", "err");
+      return;
+    }
+    const message = pipeline.status === "queued"
+      ? (pipeline.last_message || "Modo Real enfileirado na AWS. O Telegram receberá o rascunho quando a execução terminar.")
+      : "Modo Real iniciado: gerando post e enviando ao Telegram.";
+    showToast(message, "ok");
   } catch (err) {
     showToast(err.message, "err");
   }
