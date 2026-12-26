@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
+
+
+def get_default_env_path() -> Path:
+    """Resolve o caminho padrão do `.env`, priorizando `NEWPOSTDIN_STATE_DIR`."""
+    state_dir = (os.getenv("NEWPOSTDIN_STATE_DIR") or "").strip()
+    return Path(state_dir) / ".env" if state_dir else PROJECT_ROOT / ".env"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_GEMINI_MODELS: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
@@ -99,21 +105,19 @@ def install_secret_log_filter() -> None:
             handler.addFilter(SecretMaskingFilter())
 
 
-def _check_env_exists(env_path: Path) -> None:
-    if not env_path.is_file():
-        raise HealthcheckError(
-            1,
-            f"Arquivo .env não encontrado em: {env_path}\n"
-            "Crie o arquivo .env na raiz do projeto com o formato:\n"
-            "GEMINI_API_KEY=AIzaSy...",
-        )
-
-
 def _load_and_validate_key(env_path: Path) -> str:
-    load_dotenv(dotenv_path=env_path, override=True)
+    if env_path.is_file():
+        load_dotenv(dotenv_path=env_path, override=True)
     raw_value = os.getenv("GEMINI_API_KEY")
 
     if raw_value is None or not raw_value.strip():
+        if not env_path.is_file():
+            raise HealthcheckError(
+                1,
+                f"Arquivo .env não encontrado em: {env_path}\n"
+                "Configure GEMINI_API_KEY no ambiente ou crie o arquivo .env com o formato:\n"
+                "GEMINI_API_KEY=AIzaSy...",
+            )
         raise HealthcheckError(
             2,
             "Variável GEMINI_API_KEY ausente ou vazia no arquivo .env. "
@@ -263,12 +267,12 @@ def _test_api_connection(api_key: str, model: str | None = None) -> None:
 
 
 def run_gemini_healthcheck(
-    env_path: Path = DEFAULT_ENV_PATH,
+    env_path: Path | None = None,
     model: str | None = None,
 ) -> str:
-    """Executa em ordem as 3 verificações da API Gemini e retorna a chave mascarada."""
-    _check_env_exists(env_path)
-    api_key = _load_and_validate_key(env_path)
+    """Executa em ordem as verificações da API Gemini e retorna a chave mascarada."""
+    effective_env_path = env_path if env_path is not None else get_default_env_path()
+    api_key = _load_and_validate_key(effective_env_path)
     modelos = get_fallback_models(model)
     logger.info("Testando conexão mínima com o modelo %s...", modelos[0])
     _test_api_connection(api_key, model=modelos[0])
@@ -277,10 +281,11 @@ def run_gemini_healthcheck(
     return masked
 
 
-def run_telegram_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, str]:
+def run_telegram_healthcheck(env_path: Path | None = None) -> tuple[str, str]:
     """Valida TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID via getMe e getChat sem enviar mensagens."""
-    if env_path.is_file():
-        load_dotenv(dotenv_path=env_path, override=False)
+    effective_env_path = env_path if env_path is not None else get_default_env_path()
+    if effective_env_path.is_file():
+        load_dotenv(dotenv_path=effective_env_path, override=True)
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -324,10 +329,11 @@ def run_telegram_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, st
     return bot_username, validated_chat_id
 
 
-def run_linkedin_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, str]:
+def run_linkedin_healthcheck(env_path: Path | None = None) -> tuple[str, str]:
     """Valida LINKEDIN_ACCESS_TOKEN via /v2/userinfo e registra nome e sub do perfil."""
-    if env_path.is_file():
-        load_dotenv(dotenv_path=env_path, override=False)
+    effective_env_path = env_path if env_path is not None else get_default_env_path()
+    if effective_env_path.is_file():
+        load_dotenv(dotenv_path=effective_env_path, override=True)
 
     try:
         info = get_userinfo()
@@ -341,13 +347,14 @@ def run_linkedin_healthcheck(env_path: Path = DEFAULT_ENV_PATH) -> tuple[str, st
 
 
 def run_all_healthchecks(
-    env_path: Path = DEFAULT_ENV_PATH,
+    env_path: Path | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
     """Executa em sequência os diagnósticos Gemini, Telegram e LinkedIn."""
-    gemini_masked = run_gemini_healthcheck(env_path=env_path, model=model)
-    tg_user, tg_chat = run_telegram_healthcheck(env_path=env_path)
-    li_name, li_sub = run_linkedin_healthcheck(env_path=env_path)
+    effective_env_path = env_path if env_path is not None else get_default_env_path()
+    gemini_masked = run_gemini_healthcheck(env_path=effective_env_path, model=model)
+    tg_user, tg_chat = run_telegram_healthcheck(env_path=effective_env_path)
+    li_name, li_sub = run_linkedin_healthcheck(env_path=effective_env_path)
     return {
         "gemini_key": gemini_masked,
         "telegram_bot": tg_user,

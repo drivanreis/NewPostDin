@@ -11,15 +11,19 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("NEWPOSTDIN_STATE_DIR", "/tmp/newpostdin")
+if not (os.getenv("NEWPOSTDIN_STATE_DIR") or "").strip():
+    os.environ["NEWPOSTDIN_STATE_DIR"] = "/tmp/newpostdin"
 
 import boto3
 from botocore.exceptions import ClientError
+from dotenv import dotenv_values
 from mangum import Mangum
 
+from src.agent.healthcheck import install_secret_log_filter, sanitize_secrets
 from src.db.database import Database
 from src.pipeline import run_pipeline
 from src.web.app import app
+from src.web.services import _ENV_KEY_SET
 
 STATE_DIR = Path(os.environ["NEWPOSTDIN_STATE_DIR"])
 STATE_BUCKET = os.getenv("NEWPOSTDIN_STATE_BUCKET", "").strip()
@@ -112,6 +116,26 @@ def _clear_state_dir() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _sync_env_from_state() -> int:
+    """Sincroniza apenas chaves permitidas do `.env` restaurado do S3 para `os.environ`."""
+    env_path = STATE_DIR / ".env"
+    if not env_path.is_file():
+        return 0
+    values = dotenv_values(env_path)
+    synced = 0
+    for key in _ENV_KEY_SET:
+        if key not in values:
+            continue
+        raw = values.get(key)
+        clean = "" if raw is None else str(raw).strip()
+        if clean:
+            os.environ[key] = clean
+        else:
+            os.environ.pop(key, None)
+        synced += 1
+    return synced
+
+
 def _sync_from_s3() -> None:
     client = _s3_client()
     _clear_state_dir()
@@ -128,6 +152,8 @@ def _sync_from_s3() -> None:
                 raise RuntimeError("Chave de estado S3 invÃ¡lida.")
             target.parent.mkdir(parents=True, exist_ok=True)
             client.download_file(STATE_BUCKET, key, str(target))
+            if os.name == "posix" and relative == ".env":
+                os.chmod(target, 0o600)
             found.add(relative)
 
     packaged_config = Path(__file__).resolve().parents[1] / "config"
@@ -139,6 +165,20 @@ def _sync_from_s3() -> None:
             shutil.copy2(source, target)
     (STATE_DIR / "data").mkdir(parents=True, exist_ok=True)
     (STATE_DIR / "output").mkdir(parents=True, exist_ok=True)
+    if ".env" in found:
+        synced_keys = _sync_env_from_state()
+        _logger.info(
+            "Snapshot S3 restaurado: bucket=%s prefix=%s env_file=present synced_keys=%d",
+            STATE_BUCKET,
+            STATE_PREFIX,
+            synced_keys,
+        )
+    else:
+        _logger.warning(
+            "Snapshot S3 restaurado sem %s.env (bucket=%s); usando apenas variáveis de ambiente.",
+            STATE_PREFIX,
+            STATE_BUCKET,
+        )
 
 
 def _sync_to_s3() -> None:
@@ -179,6 +219,7 @@ def _sync_to_s3() -> None:
 
 def handler(event: dict[str, Any], context: Any) -> Any:
     """Restaura o estado S3, atende HTTP ou executa um job e persiste o estado."""
+    install_secret_log_filter()
     is_worker = event.get("newpostdin_worker") == "run_pipeline"
     request_context = event.get("requestContext") or {}
     http = request_context.get("http") or {}
@@ -204,9 +245,39 @@ def handler(event: dict[str, Any], context: Any) -> Any:
             database = Database()
             state_key = f"telegram_pipeline_update_{update_id}"
             if database.get_state(state_key).strip() == "completed":
+                _logger.info("Worker update_id=%s já concluído; ignorando duplicata.", update_id)
                 return {"ok": True, "duplicate": True}
-            run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
+            started = time.perf_counter()
+            database.set_state(state_key, "running")
+            database.set_state("telegram_pipeline_active", f"running:{update_id}")
+            database.set_state("telegram_pipeline_active_at", str(int(time.time())))
+            database.set_state("telegram_pipeline_last_error", "")
+            _logger.info("Worker iniciado: update_id=%s state_dir=%s", update_id, STATE_DIR)
+            try:
+                output = run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
+            except Exception as exc:
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                error_summary = sanitize_secrets(f"{exc.__class__.__name__}: {exc}")[:300]
+                database.set_state(state_key, "failed")
+                database.set_state("telegram_pipeline_active", "failed")
+                database.set_state("telegram_pipeline_last_error", error_summary)
+                _logger.error(
+                    "Worker falhou: update_id=%s duration_ms=%d erro=%s",
+                    update_id,
+                    duration_ms,
+                    error_summary,
+                )
+                raise
+            duration_ms = int((time.perf_counter() - started) * 1000)
             database.set_state(state_key, "completed")
+            database.set_state("telegram_pipeline_active", "completed")
+            database.set_state("telegram_pipeline_last_error", "")
+            _logger.info(
+                "Worker concluído: update_id=%s duration_ms=%d output=%s",
+                update_id,
+                duration_ms,
+                output.name if output else "none",
+            )
             return {"ok": True, "completed": True}
         return _asgi_handler(event, context)
     finally:

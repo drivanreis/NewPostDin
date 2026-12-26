@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,13 +23,21 @@ class Database:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        journal_mode = "DELETE" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "WAL"
-        conn.execute(f"PRAGMA journal_mode={journal_mode};")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+        try:
+            journal_mode = "DELETE" if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else "WAL"
+            conn.execute(f"PRAGMA journal_mode={journal_mode};")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

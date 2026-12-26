@@ -266,6 +266,23 @@ def _valid_admin_session(request: Request) -> bool:
     return hmac.compare_digest(supplied_signature, expected)
 
 
+_PIPELINE_STALE_SECONDS = 960
+
+
+class _PipelineEnqueueError(RuntimeError):
+    """Erro ao enfileirar o worker assíncrono na AWS Lambda."""
+
+
+def _is_active_pipeline_stale(database: Database, now: int | None = None) -> bool:
+    raw_ts = database.get_state("telegram_pipeline_active_at").strip()
+    if not raw_ts or not raw_ts.isdigit():
+        # Legacy queued/running entries written before timestamp tracking (or with
+        # corrupted values) must expire instead of wedging future runs forever.
+        return True
+    current = int(time.time()) if now is None else now
+    return (current - int(raw_ts)) > _PIPELINE_STALE_SECONDS
+
+
 def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
     function_name = (os.getenv("AWS_LAMBDA_FUNCTION_NAME") or "").strip()
     if not function_name:
@@ -273,20 +290,97 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 
     database = Database()
     state_key = f"telegram_pipeline_update_{update_id}"
-    if database.get_state(state_key).strip():
-        return {"running": True, "status": "queued", "duplicate": True}
+    update_state = database.get_state(state_key).strip()
+    if update_state in {"queued", "running", "completed"}:
+        return {
+            "running": update_state in {"queued", "running"},
+            "status": "queued" if update_state in {"queued", "running"} else "success",
+            "duplicate": True,
+            "last_message": "Esta solicitação já foi registrada.",
+        }
+
+    active_state = database.get_state("telegram_pipeline_active").strip()
+    if active_state.startswith(("queued:", "running:")):
+        if _is_active_pipeline_stale(database):
+            _listener_logger.warning(
+                "Estado anterior %r expirou ou estava sem timestamp válido (>%ds); liberando para nova execução (update_id=%s).",
+                active_state,
+                _PIPELINE_STALE_SECONDS,
+                update_id,
+            )
+            database.set_state("telegram_pipeline_active", "failed")
+            database.set_state(
+                "telegram_pipeline_last_error",
+                "Execução anterior expirou sem confirmação de término.",
+            )
+        else:
+            return {
+                "running": True,
+                "status": "busy",
+                "last_message": "Já existe uma execução em andamento na AWS.",
+            }
 
     import boto3
 
-    response = boto3.client("lambda").invoke(
-        FunctionName=function_name,
-        InvocationType="Event",
-        Payload=json.dumps({"newpostdin_worker": "run_pipeline", "update_id": update_id}).encode("utf-8"),
-    )
-    if int(response.get("StatusCode", 0)) != 202:
-        raise RuntimeError("AWS Lambda nÃ£o aceitou a tarefa do pipeline.")
+    region_name = (os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "").strip() or None
+    started = time.perf_counter()
     database.set_state(state_key, "queued")
-    return {"running": True, "status": "queued", "update_id": update_id}
+    database.set_state("telegram_pipeline_active", f"queued:{update_id}")
+    database.set_state("telegram_pipeline_active_at", str(int(time.time())))
+    database.set_state("telegram_pipeline_last_error", "")
+    try:
+        client = boto3.client("lambda", region_name=region_name) if region_name else boto3.client("lambda")
+        response = client.invoke(
+            FunctionName=function_name,
+            InvocationType="Event",
+            Payload=json.dumps({"newpostdin_worker": "run_pipeline", "update_id": update_id}).encode("utf-8"),
+        )
+        status_code = int(response.get("StatusCode", 0))
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        if status_code != 202:
+            raise _PipelineEnqueueError(
+                f"Lambda recusou a tarefa do pipeline (HTTP {status_code})."
+            )
+        _listener_logger.info(
+            "Pipeline enfileirado na Lambda (function=%s, region=%s, update_id=%s, status=%d, duration_ms=%d).",
+            function_name,
+            region_name or "default",
+            update_id,
+            status_code,
+            duration_ms,
+        )
+    except Exception as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        if isinstance(exc, _PipelineEnqueueError):
+            detail = sanitize_log_message(str(exc))[:300]
+        else:
+            err_code = ""
+            response_meta = getattr(exc, "response", None)
+            if isinstance(response_meta, dict):
+                err_code = str((response_meta.get("Error") or {}).get("Code") or "")
+            detail_parts = [exc.__class__.__name__]
+            if err_code:
+                detail_parts.append(err_code)
+            detail = sanitize_log_message(f"{'/'.join(detail_parts)}: {exc}")[:300]
+        database.set_state(state_key, "failed")
+        database.set_state("telegram_pipeline_active", "failed")
+        database.set_state("telegram_pipeline_last_error", detail)
+        _listener_logger.error(
+            "Falha em lambda:InvokeFunction (function=%s, region=%s, update_id=%s, duration_ms=%d): %s",
+            function_name,
+            region_name or "default",
+            update_id,
+            duration_ms,
+            detail,
+        )
+        raise _PipelineEnqueueError(f"Não foi possível enfileirar a execução na AWS: {detail}") from exc
+    return {
+        "running": True,
+        "status": "queued",
+        "update_id": update_id,
+        "last_message": "Execução enfileirada na AWS. O Telegram receberá o rascunho quando o processamento terminar.",
+        "poll_logs": False,
+    }
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -870,13 +964,49 @@ def health() -> dict[str, Any]:
     }
 
 
+def _pipeline_status() -> dict[str, Any]:
+    status = pipeline_manager.get_state()
+    database = Database()
+    persisted = database.get_state("telegram_pipeline_active").strip()
+    if persisted.startswith(("queued:", "running:")):
+        if _is_active_pipeline_stale(database):
+            return {
+                "running": False,
+                "status": "error",
+                "last_message": "A execução anterior na AWS expirou sem confirmar término. Você pode tentar novamente.",
+                "poll_logs": False,
+            }
+        is_queued = persisted.startswith("queued:")
+        return {
+            "running": True,
+            "status": "queued" if is_queued else "running",
+            "last_message": (
+                "Execução enfileirada na AWS. Aguardando processamento em segundo plano."
+                if is_queued
+                else "Execução em andamento na AWS."
+            ),
+            "poll_logs": False,
+        }
+    if persisted == "completed":
+        return {"running": False, "status": "success", "last_message": "Execução concluída na AWS."}
+    if persisted == "failed":
+        last_error = sanitize_log_message(database.get_state("telegram_pipeline_last_error").strip())
+        msg = (
+            f"A última execução na AWS falhou: {last_error}"
+            if last_error
+            else "A última execução na AWS falhou."
+        )
+        return {"running": False, "status": "error", "last_message": msg}
+    return status
+
+
 @app.get("/api/dashboard")
 def dashboard() -> dict[str, Any]:
     db = Database()
     env_data = get_env_overview()
     configured_map = {f["key"]: f["configured"] for f in env_data["fields"]}
     return {
-        "pipeline": pipeline_manager.get_state(),
+        "pipeline": _pipeline_status(),
         "stats": db.get_stats(),
         "posts": db.list_posts(limit=40),
         "articles": db.list_articles(limit=40),
@@ -896,7 +1026,7 @@ def get_logs(since: int = Query(default=0, ge=0)) -> dict[str, Any]:
     entries = log_buffer.since(since)
     return {
         "entries": [entry.model_dump() for entry in entries],
-        "pipeline": pipeline_manager.get_state(),
+        "pipeline": _pipeline_status(),
     }
 
 
@@ -914,6 +1044,8 @@ async def run_pipeline_endpoint(req: PipelineRunRequest) -> dict[str, Any]:
             return await asyncio.to_thread(pipeline_manager.run_simulation)
         state = _enqueue_telegram_pipeline(uuid.uuid4().int)
         return {"ok": True, "mode": "real", "pipeline": state}
+    except _PipelineEnqueueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
