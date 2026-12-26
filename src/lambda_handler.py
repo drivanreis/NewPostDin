@@ -11,7 +11,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("NEWPOSTDIN_STATE_DIR", "/tmp/newpostdin")
+if not (os.getenv("NEWPOSTDIN_STATE_DIR") or "").strip():
+    os.environ["NEWPOSTDIN_STATE_DIR"] = "/tmp/newpostdin"
 
 import boto3
 from botocore.exceptions import ClientError
@@ -115,12 +116,13 @@ def _clear_state_dir() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _sync_env_from_state() -> None:
+def _sync_env_from_state() -> int:
     """Sincroniza apenas chaves permitidas do `.env` restaurado do S3 para `os.environ`."""
     env_path = STATE_DIR / ".env"
     if not env_path.is_file():
-        return
+        return 0
     values = dotenv_values(env_path)
+    synced = 0
     for key in _ENV_KEY_SET:
         if key not in values:
             continue
@@ -130,6 +132,8 @@ def _sync_env_from_state() -> None:
             os.environ[key] = clean
         else:
             os.environ.pop(key, None)
+        synced += 1
+    return synced
 
 
 def _sync_from_s3() -> None:
@@ -148,6 +152,8 @@ def _sync_from_s3() -> None:
                 raise RuntimeError("Chave de estado S3 invÃ¡lida.")
             target.parent.mkdir(parents=True, exist_ok=True)
             client.download_file(STATE_BUCKET, key, str(target))
+            if os.name == "posix" and relative == ".env":
+                os.chmod(target, 0o600)
             found.add(relative)
 
     packaged_config = Path(__file__).resolve().parents[1] / "config"
@@ -159,7 +165,20 @@ def _sync_from_s3() -> None:
             shutil.copy2(source, target)
     (STATE_DIR / "data").mkdir(parents=True, exist_ok=True)
     (STATE_DIR / "output").mkdir(parents=True, exist_ok=True)
-    _sync_env_from_state()
+    if ".env" in found:
+        synced_keys = _sync_env_from_state()
+        _logger.info(
+            "Snapshot S3 restaurado: bucket=%s prefix=%s env_file=present synced_keys=%d",
+            STATE_BUCKET,
+            STATE_PREFIX,
+            synced_keys,
+        )
+    else:
+        _logger.warning(
+            "Snapshot S3 restaurado sem %s.env (bucket=%s); usando apenas variáveis de ambiente.",
+            STATE_PREFIX,
+            STATE_BUCKET,
+        )
 
 
 def _sync_to_s3() -> None:

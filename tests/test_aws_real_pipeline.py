@@ -301,3 +301,110 @@ def test_legacy_active_state_without_valid_timestamp_expires_and_recovers(monkey
         recovered = web_app._enqueue_telegram_pipeline(next_update_id)
         assert recovered["status"] == "queued"
         assert recovered["update_id"] == next_update_id
+
+
+def test_lambda_sync_from_s3_restores_dotenv_and_runs_all_healthchecks(monkeypatch, tmp_path: Path, caplog) -> None:
+    """Reproduz o cenário do CloudWatch (sem /var/task/.env) com newpostdin/state/.env no S3."""
+    import logging
+    import src.agent.healthcheck as hc
+    import src.pipeline as pipeline_mod
+
+    module = importlib.import_module("src.lambda_handler")
+    state_dir = tmp_path / "tmp-newpostdin"
+    monkeypatch.setattr(module, "STATE_DIR", state_dir)
+    monkeypatch.setattr(module, "STATE_BUCKET", "test-state-bucket")
+    monkeypatch.setenv("NEWPOSTDIN_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(hc, "PROJECT_ROOT", tmp_path / "var-task-no-env")
+
+    fake_gemini = "AIzaSyFakeS3GeminiKey123456789"
+    fake_tg = "123456789:AAFakeS3TelegramTokenXYZ"
+    fake_chat = "987654321"
+    fake_li = "AQFakeS3LinkedInToken123456789"
+    for key in ("GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "LINKEDIN_ACCESS_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    env_payload = (
+        f"GEMINI_API_KEY={fake_gemini}\n"
+        f"TELEGRAM_BOT_TOKEN={fake_tg}\n"
+        f"TELEGRAM_CHAT_ID={fake_chat}\n"
+        f"LINKEDIN_ACCESS_TOKEN={fake_li}\n"
+    )
+
+    class FakePaginator:
+        def paginate(self, **_kwargs):
+            return [{"Contents": [{"Key": "newpostdin/state/.env"}]}]
+
+    class FakeS3:
+        def get_paginator(self, _op: str):
+            return FakePaginator()
+
+        def download_file(self, bucket: str, key: str, dest: str) -> None:
+            assert bucket == "test-state-bucket"
+            assert key == "newpostdin/state/.env"
+            Path(dest).write_text(env_payload, encoding="utf-8")
+
+    monkeypatch.setattr(module, "_s3_client", lambda: FakeS3())
+    monkeypatch.setattr(module, "_sync_to_s3", lambda: None)
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 1)
+    monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: None)
+
+    monkeypatch.setattr(hc, "_test_api_connection", lambda api_key, model=None: None)
+    monkeypatch.setattr(hc, "run_telegram_healthcheck", lambda env_path=None: ("fake_bot", fake_chat))
+    monkeypatch.setattr(hc, "run_linkedin_healthcheck", lambda env_path=None: ("Fake Owner", "sub-1"))
+    monkeypatch.setattr(pipeline_mod, "step_1_ingest", lambda _db: 0)
+
+    class EmptyDb:
+        def __init__(self) -> None:
+            self._state: dict[str, str] = {}
+
+        def get_state(self, key: str, default: str = "") -> str:
+            return self._state.get(key, default)
+
+        def set_state(self, key: str, value: str) -> None:
+            self._state[key] = value
+
+        def get_next_pending_article(self):
+            return None
+
+    fake_db = EmptyDb()
+    monkeypatch.setattr(module, "Database", lambda: fake_db)
+    monkeypatch.setattr(pipeline_mod, "Database", lambda: fake_db)
+    monkeypatch.setattr(module, "run_pipeline", pipeline_mod.run_pipeline)
+
+    with caplog.at_level(logging.INFO, logger=module._logger.name):
+        result = module.handler({"newpostdin_worker": "run_pipeline", "update_id": 99}, None)
+
+    assert result == {"ok": True, "completed": True}
+    assert (state_dir / ".env").is_file()
+    assert fake_db.get_state("telegram_pipeline_active") == "completed"
+    combined_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "env_file=present" in combined_logs
+    assert "synced_keys=4" in combined_logs
+    for secret in (fake_gemini, fake_tg, fake_li):
+        assert secret not in combined_logs
+
+
+def test_lambda_sync_from_s3_warns_when_dotenv_missing_in_bucket(monkeypatch, tmp_path: Path, caplog) -> None:
+    import logging
+
+    module = importlib.import_module("src.lambda_handler")
+    monkeypatch.setattr(module, "STATE_DIR", tmp_path / "empty-state")
+    monkeypatch.setattr(module, "STATE_BUCKET", "test-state-bucket")
+
+    class EmptyPaginator:
+        def paginate(self, **_kwargs):
+            return [{"Contents": []}]
+
+    class EmptyS3:
+        def get_paginator(self, _op: str):
+            return EmptyPaginator()
+
+    monkeypatch.setattr(module, "_s3_client", lambda: EmptyS3())
+
+    with caplog.at_level(logging.WARNING, logger=module._logger.name):
+        module._sync_from_s3()
+
+    combined = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "newpostdin/state/.env" in combined
+    assert "test-state-bucket" in combined

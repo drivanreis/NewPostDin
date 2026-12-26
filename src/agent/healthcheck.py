@@ -105,16 +105,6 @@ def install_secret_log_filter() -> None:
             handler.addFilter(SecretMaskingFilter())
 
 
-def _check_env_exists(env_path: Path) -> None:
-    if not env_path.is_file():
-        raise HealthcheckError(
-            1,
-            f"Arquivo .env não encontrado em: {env_path}\n"
-            "Crie o arquivo .env na raiz do projeto com o formato:\n"
-            "GEMINI_API_KEY=AIzaSy...",
-        )
-
-
 def _load_and_validate_key(env_path: Path) -> str:
     if env_path.is_file():
         load_dotenv(dotenv_path=env_path, override=True)
