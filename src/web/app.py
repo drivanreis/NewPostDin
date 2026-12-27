@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from src.agent.healthcheck import install_secret_log_filter
 from src.db.database import Database
+from src.db.job_store import JobStore
 from src.ingest.filters import (
     evaluate_article_filter,
     load_filters,
@@ -118,6 +119,11 @@ async def _telegram_polling_loop(stop_event: asyncio.Event) -> None:
 async def _lifespan(_app: FastAPI):
     install_secret_log_filter()
     attach_web_log_handler()
+    if not os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        try:
+            await asyncio.to_thread(pipeline_manager.resume_pending)
+        except Exception as exc:
+            _listener_logger.error("Falha ao recuperar a fila: %s", sanitize_log_message(str(exc)))
     telegram_mode = (os.getenv("TELEGRAM_MODE") or "polling").strip().lower()
     if telegram_mode not in {"polling", "webhook"}:
         raise RuntimeError("TELEGRAM_MODE deve ser polling ou webhook.")
@@ -321,6 +327,20 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 
     import boto3
 
+    db_path = getattr(database, "db_path", None)
+    job_store = JobStore(db_path) if db_path else JobStore()
+    job_id, created = job_store.enqueue_remote(f"aws:{update_id}")
+    if not created:
+        existing_job = job_store.get_job(job_id) or {}
+        existing_status = str(existing_job.get("status") or "pending")
+        return {
+            "running": existing_status in {"pending", "running"},
+            "status": "queued" if existing_status in {"pending", "running"} else "success",
+            "duplicate": True,
+            "job_id": job_id,
+            "last_message": "Esta solicitação já foi registrada.",
+        }
+
     region_name = (os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "").strip() or None
     started = time.perf_counter()
     database.set_state(state_key, "queued")
@@ -341,10 +361,11 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
                 f"Lambda recusou a tarefa do pipeline (HTTP {status_code})."
             )
         _listener_logger.info(
-            "Pipeline enfileirado na Lambda (function=%s, region=%s, update_id=%s, status=%d, duration_ms=%d).",
+            "Pipeline enfileirado na Lambda (function=%s, region=%s, update_id=%s, job_id=%s, status=%d, duration_ms=%d).",
             function_name,
             region_name or "default",
             update_id,
+            job_id,
             status_code,
             duration_ms,
         )
@@ -361,14 +382,16 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
             if err_code:
                 detail_parts.append(err_code)
             detail = sanitize_log_message(f"{'/'.join(detail_parts)}: {exc}")[:300]
+        job_store.finish(job_id, success=False, message=detail, allow_pending=True)
         database.set_state(state_key, "failed")
         database.set_state("telegram_pipeline_active", "failed")
         database.set_state("telegram_pipeline_last_error", detail)
         _listener_logger.error(
-            "Falha em lambda:InvokeFunction (function=%s, region=%s, update_id=%s, duration_ms=%d): %s",
+            "Falha em lambda:InvokeFunction (function=%s, region=%s, update_id=%s, job_id=%s, duration_ms=%d): %s",
             function_name,
             region_name or "default",
             update_id,
+            job_id,
             duration_ms,
             detail,
         )
@@ -377,6 +400,7 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
         "running": True,
         "status": "queued",
         "update_id": update_id,
+        "job_id": job_id,
         "last_message": "Execução enfileirada na AWS. O Telegram receberá o rascunho quando o processamento terminar.",
         "poll_logs": False,
     }
