@@ -45,6 +45,17 @@ def _load_telegram_config() -> tuple[str, str]:
     return token, chat_id
 
 
+def send_telegram_auth_code(code: str, purpose: str) -> None:
+    """Deliver a short-lived owner authentication code to the configured private chat."""
+    token, chat_id = _load_telegram_config()
+    text = (
+        f"Código de segurança NewPostDin ({purpose}): {code}\n"
+        "Expira em 10 minutos. Não compartilhe este código."
+    )
+    with httpx.Client() as client:
+        _tg_call(client, token, "sendMessage", {"chat_id": chat_id, "text": text})
+
+
 def extract_post_body(md_path: Path) -> str:
     """Remove o cabeçalho de metadados (`# Título ... ---`) e retorna apenas o texto do post."""
     raw = md_path.read_text(encoding="utf-8")
