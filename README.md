@@ -46,6 +46,7 @@ NewPostDin/
 ├── Dockerfile            # Build de imagem da aplicação
 ├── docker-compose.yml    # Orquestração local via container
 └── logo.jpg              # Identidade visual do projeto e do painel web
+
 ## Execução com Docker
 
 Na raiz do repositório, copie o exemplo para o arquivo local e configure as credenciais nele:
@@ -55,4 +56,4 @@ Copy-Item .env.example .env
 docker compose up --build
 ```
 
-O Compose inicia um único processo FastAPI em `http://127.0.0.1:8000`; o listener do Telegram é iniciado pelo ciclo de vida da própria aplicação. A porta fica limitada ao loopback e os diretórios `config/`, `data/` e `output/` persistem no host. Mantenha uma única réplica para evitar múltiplos listeners de polling do Telegram.
+O Compose inicia um único processo FastAPI em `http://127.0.0.1:8000`; o listener do Telegram é iniciado pelo ciclo de vida da própria aplicação. A porta fica limitada ao loopback e os diretórios `config/`, `data/` e `output/` persistem no host. O arquivo `.env` fica fora da imagem e é lido pelo Compose em runtime. Mantenha uma única réplica para evitar múltiplos listeners de polling do Telegram.
