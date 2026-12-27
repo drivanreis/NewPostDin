@@ -16,26 +16,18 @@ feeds:
   category: seginfo
   enabled: true
 - name: Olhar Digital - Notícias
-  url: https://olhardigital.com.br/noticias/feed/
-  category: Tecnologia
+  url: https://olhardigital.com.br/noticias/feed
+  category: tecnologia
   enabled: true
 - name: BleepingComputer
-  url: https://bleepingcomputer.com/feed/
+  url: https://bleepingcomputer.com/feed
   category: seginfo
   enabled: true
 - name: Dark Reading
   url: https://darkreading.com/rss.xml
   category: seginfo
   enabled: true
-- name: Threatpost
-  url: https://threatpost.com/feed/
-  category: Cybersecurity
-  enabled: true
 - name: SecurityWeek
-  url: https://www.securityweek.com/feed/
-  category: Cybersecurity
-  enabled: true
-- name: Dark Reading
-  url: https://www.darkreading.com/rss.xml
-  category: Cybersecurity
+  url: https://securityweek.com/feed
+  category: seginfo
   enabled: true

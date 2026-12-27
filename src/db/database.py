@@ -10,9 +10,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from src.ingest.rss_fetcher import (
+    hash_normalized_title,
+    normalize_article_url,
+    normalize_feed_category,
+    normalize_feed_url,
+)
+
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _STATE_ROOT = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or _PROJECT_ROOT)
 DEFAULT_DB_PATH = _STATE_ROOT / "data" / "newpostdin.db"
+
+
+class DuplicateFeedError(ValueError):
+    """Erro disparado ao tentar cadastrar feed com URL normalizada duplicada."""
 
 
 class Database:
@@ -47,11 +58,23 @@ class Database:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     url TEXT NOT NULL UNIQUE,
                     url_hash TEXT NOT NULL UNIQUE,
+                    canonical_url_hash TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
+                    title_hash TEXT NOT NULL DEFAULT '',
                     source TEXT NOT NULL DEFAULT '',
                     summary TEXT NOT NULL DEFAULT '',
                     published_at TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS feeds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    normalized_url TEXT NOT NULL UNIQUE,
+                    category TEXT NOT NULL DEFAULT 'geral',
+                    enabled INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
 
@@ -86,10 +109,76 @@ class Database:
                 conn.execute(
                     "ALTER TABLE posts ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT ''"
                 )
+            article_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(articles)").fetchall()
+            }
+            if "canonical_url_hash" not in article_cols:
+                conn.execute(
+                    "ALTER TABLE articles ADD COLUMN canonical_url_hash TEXT NOT NULL DEFAULT ''"
+                )
+            if "title_hash" not in article_cols:
+                conn.execute(
+                    "ALTER TABLE articles ADD COLUMN title_hash TEXT NOT NULL DEFAULT ''"
+                )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_articles_canonical_url_hash ON articles(canonical_url_hash)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_articles_title_hash ON articles(title_hash)"
+            )
 
     @staticmethod
     def _hash_url(url: str) -> str:
         return hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+
+    def upsert_feed(
+        self,
+        name: str,
+        url: str,
+        category: str = "geral",
+        enabled: bool = True,
+    ) -> int:
+        """Insere um feed no SQLite garantindo unicidade pela URL normalizada."""
+        normalized = normalize_feed_url(url)
+        clean_cat = normalize_feed_category(category)
+        with self._connect() as conn:
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO feeds (name, url, normalized_url, category, enabled)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (name.strip(), url.strip(), normalized, clean_cat, 1 if enabled else 0),
+                )
+                return int(cur.lastrowid)
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateFeedError(f"Feed duplicado para URL: {url}") from exc
+
+    def sync_feeds(self, feeds: list[dict[str, Any]]) -> None:
+        """Substitui os feeds persistidos validando unicidade via constraint `UNIQUE`."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM feeds")
+            for feed in feeds:
+                raw_url = str(feed.get("url") or "").strip()
+                normalized = normalize_feed_url(raw_url)
+                clean_cat = normalize_feed_category(str(feed.get("category") or "geral"))
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO feeds (name, url, normalized_url, category, enabled)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(feed.get("name") or "").strip(),
+                            raw_url,
+                            normalized,
+                            clean_cat,
+                            1 if feed.get("enabled", True) else 0,
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise DuplicateFeedError(f"Feed duplicado para URL: {raw_url}") from exc
 
     def upsert_article(
         self,
@@ -99,16 +188,40 @@ class Database:
         summary: str = "",
         published_at: str = "",
     ) -> bool:
-        """Insere artigo se ainda não existir; retorna True se for novo."""
+        """Insere artigo se inédito (URL canônica ou hash de título normalizado); retorna True se novo."""
         url_clean = url.strip()
-        url_hash = self._hash_url(url_clean)
+        canonical_url = normalize_article_url(url_clean) or url_clean
+        url_hash = self._hash_url(canonical_url)
+        title_hash = hash_normalized_title(title)
         with self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT 1 FROM articles
+                WHERE url_hash = ?
+                   OR (canonical_url_hash != '' AND canonical_url_hash = ?)
+                   OR (? != '' AND title_hash != '' AND title_hash = ?)
+                LIMIT 1
+                """,
+                (url_hash, url_hash, title_hash, title_hash),
+            ).fetchone()
+            if existing is not None:
+                return False
             cur = conn.execute(
                 """
-                INSERT OR IGNORE INTO articles (url, url_hash, title, source, summary, published_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO articles
+                    (url, url_hash, canonical_url_hash, title, title_hash, source, summary, published_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (url_clean, url_hash, title.strip(), source.strip(), summary.strip(), published_at.strip()),
+                (
+                    canonical_url,
+                    url_hash,
+                    url_hash,
+                    title.strip(),
+                    title_hash,
+                    source.strip(),
+                    summary.strip(),
+                    published_at.strip(),
+                ),
             )
             return cur.rowcount == 1
 
