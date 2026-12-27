@@ -1545,9 +1545,13 @@ class PipelineManager:
 
     def start_real(self) -> dict[str, Any]:
         """Modo 2: Execução real em background (Gemini + Preflight + SQLite/output + Telegram 3 botões)."""
+        from src.db.job_store import JobStore
+
         with self._lock:
             if self._running:
                 raise RuntimeError("Já existe uma execução do pipeline em andamento.")
+            store = JobStore()
+            job_id = store.enqueue(mode="local")
             self._running = True
             self._status = "running"
             self._mode = "real"
@@ -1558,12 +1562,59 @@ class PipelineManager:
             self._last_message = "Executando Modo Real (APIs, Gemini, Preflight e envio ao Telegram)..."
 
         thread = threading.Thread(
-            target=self._run_real_worker,
+            target=self._process_jobs,
+            args=(store, [job_id]),
             daemon=True,
             name="newpostdin-pipeline-real",
         )
         thread.start()
         return self.get_state()
+
+    def resume_pending(self) -> None:
+        """Recupera a fila na inicialização do servidor local."""
+        from src.db.job_store import JobStore
+
+        with self._lock:
+            if self._running:
+                return
+            store = JobStore()
+            pending = store.recover_interrupted()
+            if not pending:
+                return
+            self._running = True
+            self._mode = "real"
+            self._status = "running"
+            self._last_message = "Retomando tarefas pendentes."
+        threading.Thread(
+            target=self._process_jobs,
+            args=(store, pending),
+            daemon=True,
+            name="newpostdin-pipeline-recovery",
+        ).start()
+
+    def _process_jobs(self, store: Any, job_ids: list[int]) -> None:
+        try:
+            for job_id in job_ids:
+                if not store.claim(job_id):
+                    continue
+                with self._lock:
+                    self._status = "running"
+                    self._last_started_at = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+                    self._last_finished_at = None
+                self._run_real_worker()
+                with self._lock:
+                    success = self._status == "success"
+                    message = self._last_message
+                store.finish(job_id, success=success, message=message)
+        except Exception as exc:
+            web_logger.error("Falha ao processar a fila: %s", sanitize_log_message(str(exc)))
+            with self._lock:
+                self._status = "error"
+                self._last_message = "Falha ao processar a fila persistente."
+        finally:
+            with self._lock:
+                self._running = False
+                self._last_finished_at = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
     def _run_real_worker(self) -> None:
         attach_web_log_handler()
@@ -1594,7 +1645,6 @@ class PipelineManager:
                 self._last_message = err_msg
         finally:
             with self._lock:
-                self._running = False
                 self._last_finished_at = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 

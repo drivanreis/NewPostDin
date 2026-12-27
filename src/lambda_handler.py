@@ -21,6 +21,7 @@ from mangum import Mangum
 
 from src.agent.healthcheck import install_secret_log_filter, sanitize_secrets
 from src.db.database import Database
+from src.db.job_store import JobStore
 from src.pipeline import run_pipeline
 from src.web.app import app
 from src.web.services import _ENV_KEY_SET
@@ -249,38 +250,67 @@ def handler(event: dict[str, Any], context: Any) -> Any:
         if is_worker:
             update_id = int(event["update_id"])
             database = Database()
+            db_path = getattr(database, "db_path", None)
+            job_store = JobStore(db_path) if db_path else JobStore()
+            raw_job_id = event.get("job_id")
+            job_id: int | None = int(raw_job_id) if raw_job_id is not None else None
+            if job_id is None:
+                existing_job = job_store.get_by_external_id(f"aws:{update_id}")
+                if existing_job is not None:
+                    job_id = int(existing_job["id"])
+
             state_key = f"telegram_pipeline_update_{update_id}"
-            if database.get_state(state_key).strip() == "completed":
+            job_row = job_store.get_job(job_id) if job_id is not None else None
+            if database.get_state(state_key).strip() == "completed" or (
+                job_row is not None and job_row.get("status") == "completed"
+            ):
                 _logger.info("Worker update_id=%s já concluído; ignorando duplicata.", update_id)
                 return {"ok": True, "duplicate": True}
+
+            # A failed job needs a new request after reviewing possible external effects.
+            if job_id is not None and not job_store.claim(job_id):
+                _logger.info("Worker update_id=%s job_id=%s indisponível; ignorando duplicata.", update_id, job_id)
+                return {"ok": True, "duplicate": True}
+
             started = time.perf_counter()
             database.set_state(state_key, "running")
             database.set_state("telegram_pipeline_active", f"running:{update_id}")
             database.set_state("telegram_pipeline_active_at", str(int(time.time())))
             database.set_state("telegram_pipeline_last_error", "")
-            _logger.info("Worker iniciado: update_id=%s state_dir=%s", update_id, STATE_DIR)
+            _logger.info("Worker iniciado: update_id=%s job_id=%s state_dir=%s", update_id, job_id, STATE_DIR)
             try:
                 output = run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
             except Exception as exc:
                 duration_ms = int((time.perf_counter() - started) * 1000)
                 error_summary = sanitize_secrets(f"{exc.__class__.__name__}: {exc}")[:300]
+                if job_id is not None:
+                    job_store.finish(job_id, success=False, message=error_summary, allow_pending=True)
                 database.set_state(state_key, "failed")
                 database.set_state("telegram_pipeline_active", "failed")
                 database.set_state("telegram_pipeline_last_error", error_summary)
                 _logger.error(
-                    "Worker falhou: update_id=%s duration_ms=%d erro=%s",
+                    "Worker falhou: update_id=%s job_id=%s duration_ms=%d erro=%s",
                     update_id,
+                    job_id,
                     duration_ms,
                     error_summary,
                 )
                 raise
             duration_ms = int((time.perf_counter() - started) * 1000)
+            if job_id is not None:
+                job_store.finish(
+                    job_id,
+                    success=True,
+                    message=output.name if output else "Concluído sem novos artigos.",
+                    allow_pending=True,
+                )
             database.set_state(state_key, "completed")
             database.set_state("telegram_pipeline_active", "completed")
             database.set_state("telegram_pipeline_last_error", "")
             _logger.info(
-                "Worker concluído: update_id=%s duration_ms=%d output=%s",
+                "Worker concluído: update_id=%s job_id=%s duration_ms=%d output=%s",
                 update_id,
+                job_id,
                 duration_ms,
                 output.name if output else "none",
             )
