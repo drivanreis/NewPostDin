@@ -1,0 +1,71 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-alt: #162032;
+  --border: #334155;
+  --text: #f1f5f9;
+  --muted: #94a3b8;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --success: #34d399;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--text);
+  font: 16px/1.5 var(--font);
+  background: radial-gradient(850px 520px at 14% 0%, rgba(37, 99, 235, .14), transparent 60%), var(--bg);
+}
+.site-header {
+  min-height: 76px;
+  padding: 12px max(24px, calc((100vw - 1120px) / 2));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  border-bottom: 1px solid rgba(51, 65, 85, .65);
+  background: rgba(15, 23, 42, .8);
+}
+.brand { display: flex; align-items: center; gap: 12px; color: inherit; text-decoration: none; }
+.brand-logo { width: 44px; height: 44px; object-fit: cover; border: 1px solid var(--border); border-radius: 10px; }
+.brand span { display: flex; flex-direction: column; }
+.brand strong { font-size: 1.08rem; }
+.brand small { color: var(--muted); font-size: .8rem; }
+.secure-pill { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; color: var(--success); border: 1px solid rgba(52, 211, 153, .35); border-radius: 999px; background: rgba(16, 185, 129, .12); font-size: .76rem; white-space: nowrap; }
+.secure-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+.auth-layout { width: min(960px, calc(100% - 40px)); min-height: calc(100vh - 76px); margin: auto; padding: 64px 0; display: grid; grid-template-columns: 1.05fr .95fr; gap: 44px; align-items: center; }
+.auth-intro { max-width: 430px; }
+.eyebrow { margin: 0 0 12px; color: #60a5fa; font-size: .75rem; font-weight: 700; letter-spacing: .12em; }
+.auth-intro h1 { margin: 0 0 16px; font-size: clamp(2rem, 4vw, 3rem); line-height: 1.12; letter-spacing: -.035em; }
+.auth-intro > p:not(.eyebrow) { max-width: 40ch; margin: 0; color: #cbd5e1; }
+.brand-banner { width: min(100%, 330px); margin-top: 34px; padding: 14px; border: 1px solid rgba(51, 65, 85, .7); border-radius: 16px; background: rgba(30, 41, 59, .52); }
+.brand-banner img { display: block; width: 100%; height: auto; border-radius: 9px; }
+.auth-card { padding: 30px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: 0 20px 45px rgba(2, 6, 23, .42); }
+.auth-card h2 { margin: 0; font-size: 1.45rem; }
+.card-intro { margin: 6px 0 24px; color: #cbd5e1; font-size: .9rem; }
+.auth-card form { display: flex; flex-direction: column; }
+.auth-card label { margin: 14px 0 6px; color: #cbd5e1; font-size: .88rem; font-weight: 600; }
+.auth-card input { width: 100%; min-height: 46px; padding: 10px 12px; color: var(--text); font: inherit; background: #0b1220; border: 1px solid var(--border); border-radius: 8px; }
+.auth-card input:focus-visible, .primary-button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+.primary-button { min-height: 48px; margin-top: 24px; padding: 11px 16px; border: 0; border-radius: 8px; color: white; background: var(--primary); font: inherit; font-weight: 700; cursor: pointer; }
+.primary-button:hover { background: var(--primary-hover); }
+.secondary-button { display: block; margin-top: 12px; padding: 11px 16px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface-alt); font-weight: 650; text-align: center; text-decoration: none; }
+.secondary-button:hover { border-color: #60a5fa; background: #1b2940; }
+.field-help { margin: 7px 0 0; color: var(--muted); font-size: .8rem; }
+.auth-message { padding: 10px 12px; margin: 0 0 8px; border: 1px solid rgba(248, 113, 113, .4); border-radius: 8px; color: #fecaca; background: rgba(127, 29, 29, .28); }
+.auth-footnote { margin: 20px 0 0; color: var(--muted); font-size: .8rem; text-align: center; }
+@media (max-width: 760px) {
+  .site-header { padding-inline: 16px; }
+  .auth-layout { width: min(500px, calc(100% - 32px)); min-height: auto; padding: 38px 0; grid-template-columns: 1fr; gap: 24px; }
+  .auth-intro { max-width: none; }
+  .brand-banner { display: none; }
+}
+@media (max-width: 460px) {
+  .brand small { max-width: 52vw; font-size: .7rem; }
+  .secure-pill { display: none; }
+  .auth-card { padding: 23px 18px; }
+}

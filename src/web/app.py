@@ -1,4 +1,4 @@
-"""Servidor FastAPI local do NewPostDin vinculado estritamente a 127.0.0.1:8000."""
+﻿"""Servidor FastAPI local do NewPostDin vinculado estritamente a 127.0.0.1:8000."""
 
 from __future__ import annotations
 
@@ -209,8 +209,47 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page() -> str:
-    return """<!doctype html><html lang='pt-BR'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Entrar no NewPostDin</title><body><main><h1>NewPostDin</h1><form method='post' action='/login'><label>Usuário <input name='username' autocomplete='username' required></label><label>Senha <input name='password' type='password' autocomplete='current-password' required></label><button type='submit'>Entrar</button></form></main></body></html>"""
-
+    return """<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/jpeg" href="/static/logo.jpg">
+  <link rel="stylesheet" href="/static/auth.css">
+  <title>Entrar — NewPostDin</title>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="NewPostDin">
+      <img class="brand-logo" src="/static/logo.jpg" alt="">
+      <span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span>
+    </a>
+    <span class="secure-pill"><i aria-hidden="true"></i>Backend AWS HTTPS</span>
+  </header>
+  <main class="auth-layout">
+    <section class="auth-intro">
+      <p class="eyebrow">PAINEL EDITORIAL</p>
+      <h1>Acesse seu espaço de trabalho</h1>
+      <p>Entre para gerenciar feeds RSS, filtros, rascunhos e publicações.</p>
+      <div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div>
+    </section>
+    <section class="auth-card" aria-labelledby="login-title">
+      <h2 id="login-title">Entrar no NewPostDin</h2>
+      <p class="card-intro">Use as credenciais configuradas para sua aplicação.</p>
+      <form method="post" action="/login">
+        <label for="username">Usuário</label>
+        <input id="username" name="username" type="text" autocomplete="username" required>
+        <label for="password">Senha</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button class="primary-button" type="submit">Entrar</button>
+      </form>
+      <p class="auth-footnote">Sua sessão é protegida e validada pelo backend.</p>
+    </section>
+  </main>
+</body>
+</html>"""
 
 @app.post("/login")
 async def login(request: Request) -> Any:
