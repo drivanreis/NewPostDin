@@ -14,7 +14,9 @@ import ipaddress
 import re
 import socket
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+import unicodedata
+import hashlib
 
 import feedparser
 import httpx
@@ -30,6 +32,115 @@ USER_AGENT = (
 )
 
 _BLOCKED_SUFFIXES = (".local", ".internal", ".corp", ".lan", ".intranet", ".home.arpa")
+_TRACKING_QUERY_PARAMS = frozenset(
+    {
+        "fbclid",
+        "gclid",
+        "dclid",
+        "gbraid",
+        "wbraid",
+        "mc_cid",
+        "mc_eid",
+        "igshid",
+        "yclid",
+        "msclkid",
+        "mkt_tok",
+        "oly_anon_id",
+        "oly_enc_id",
+        "_hsenc",
+        "_hsmi",
+        "hsctatracking",
+        "ref",
+        "ref_src",
+        "ref_url",
+        "source",
+        "spm",
+        "si",
+    }
+)
+_CATEGORY_ALIASES: dict[str, str] = {
+    "seginfo": "seginfo",
+    "seg-info": "seginfo",
+    "seguranca": "seginfo",
+    "seguranca da informacao": "seginfo",
+    "seguranca cibernetica": "seginfo",
+    "defesa cibernetica": "seginfo",
+    "ciberseguranca": "seginfo",
+    "cybersecurity": "seginfo",
+    "cyber security": "seginfo",
+    "infosec": "seginfo",
+    "tecnologia": "tecnologia",
+    "technology": "tecnologia",
+    "tech": "tecnologia",
+}
+
+
+def _strip_accents_lower(text: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", text)
+    without_accents = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", without_accents).strip().lower()
+
+
+def normalize_feed_category(category: str | None) -> str:
+    """Padroniza categorias de feeds (unificando `seginfo` e `Cybersecurity`)."""
+    raw = (category or "").strip()
+    if not raw:
+        return "geral"
+    folded = _strip_accents_lower(raw)
+    return _CATEGORY_ALIASES.get(folded, folded)
+
+
+def _canonicalize_url(raw_url: str) -> str:
+    """Normaliza URL: lowercase scheme/host, remove `www.`, barra final e tracking."""
+    clean = (raw_url or "").strip()
+    if not clean:
+        return ""
+    parsed = urlparse(clean)
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower().removeprefix("www.")
+    if not scheme or not hostname:
+        return clean.lower().rstrip("/")
+
+    port = parsed.port
+    default_port = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = host_display if (port is None or default_port) else f"{host_display}:{port}"
+
+    path = re.sub(r"/{2,}", "/", parsed.path or "").rstrip("/")
+
+    filtered_query = [
+        (k, v)
+        for k, v in parse_qsl(parsed.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_PARAMS
+    ]
+    filtered_query.sort(key=lambda item: (item[0].lower(), item[1]))
+    query = urlencode(filtered_query, doseq=True)
+
+    return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def normalize_feed_url(url: str) -> str:
+    """Padroniza URLs de feeds RSS/Atom antes de salvar/validar."""
+    return _canonicalize_url(url)
+
+
+def normalize_article_url(url: str) -> str:
+    """Retorna URL canônica de artigo (sem `utm_*`, tracking, `www.` ou barra final)."""
+    return _canonicalize_url(url)
+
+
+def normalize_article_title(title: str) -> str:
+    """Normaliza título para deduplicação entre portais distintos."""
+    folded = _strip_accents_lower(title or "")
+    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
+
+
+def hash_normalized_title(title: str) -> str:
+    """Gera hash SHA-256 do título normalizado (ou vazio se título sem conteúdo)."""
+    normalized = normalize_article_title(title)
+    if not normalized:
+        return ""
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 class FetchError(Exception):

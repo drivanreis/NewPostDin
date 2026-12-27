@@ -35,13 +35,19 @@ from src.agent.healthcheck import (
     mask_api_key,
     translate_api_error,
 )
-from src.db.database import Database
+from src.db.database import Database, DuplicateFeedError
 from src.ingest.filters import (
     FILTERS_PATH,
     atomic_write_text,
     load_filters,
 )
-from src.ingest.rss_fetcher import FetchError, _safe_get_bytes, is_blocked_host
+from src.ingest.rss_fetcher import (
+    FetchError,
+    _safe_get_bytes,
+    is_blocked_host,
+    normalize_feed_category,
+    normalize_feed_url,
+)
 from src.pipeline import run_pipeline, run_simulation_preview
 from src.publish.linkedin_client import LinkedInError, publish_post
 from src.review.telegram_bot import extract_post_body, reconcile_telegram_messages
@@ -1012,10 +1018,15 @@ class FeedEntry(BaseModel):
     category: str = Field(default="geral", min_length=1, max_length=60)
     enabled: bool = True
 
-    @field_validator("name", "category", mode="before")
+    @field_validator("name", mode="before")
     @classmethod
     def _strip_text(cls, value: Any) -> str:
         return str(value or "").strip()
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _normalize_category(cls, value: Any) -> str:
+        return normalize_feed_category(str(value or ""))
 
     @field_validator("url")
     @classmethod
@@ -1026,7 +1037,7 @@ class FeedEntry(BaseModel):
             raise ValueError("A URL do feed deve começar com http:// ou https:// e conter domínio válido.")
         if is_blocked_host(parsed.hostname, resolve_dns=False):
             raise ValueError("Host privado, localhost ou interno não é permitido em feeds.")
-        return clean
+        return normalize_feed_url(clean)
 
 
 def list_feeds(feeds_path: Path = FEEDS_PATH) -> list[FeedEntry]:
@@ -1049,19 +1060,36 @@ def list_feeds(feeds_path: Path = FEEDS_PATH) -> list[FeedEntry]:
     return feeds
 
 
-def save_feeds(feeds: list[FeedEntry], feeds_path: Path = FEEDS_PATH) -> list[FeedEntry]:
-    """Persiste lista de feeds em `config/feeds.yaml` atomicamente."""
+def save_feeds(
+    feeds: list[FeedEntry],
+    feeds_path: Path = FEEDS_PATH,
+    db: Database | None = None,
+) -> list[FeedEntry]:
+    """Persiste lista de feeds em `config/feeds.yaml` e sincroniza no SQLite com URL normalizada."""
     seen_urls: set[str] = set()
     unique_feeds: list[FeedEntry] = []
     for feed in feeds:
-        key = feed.url.lower()
+        key = normalize_feed_url(feed.url)
         if key in seen_urls:
-            raise ValueError(f"Feed duplicado para URL: {feed.url}")
+            raise DuplicateFeedError(f"Feed duplicado para URL: {feed.url}")
         seen_urls.add(key)
-        unique_feeds.append(feed)
+        unique_feeds.append(
+            feed.model_copy(
+                update={
+                    "url": key,
+                    "category": normalize_feed_category(feed.category),
+                }
+            )
+        )
+
+    serialized = [f.model_dump() for f in unique_feeds]
+    if db is not None:
+        db.sync_feeds(serialized)
+    elif feeds_path == FEEDS_PATH:
+        Database().sync_feeds(serialized)
 
     payload = yaml.safe_dump(
-        {"feeds": [f.model_dump() for f in unique_feeds]},
+        {"feeds": serialized},
         allow_unicode=True,
         sort_keys=False,
     )
@@ -1386,7 +1414,7 @@ def discover_feeds_with_ai(
         raise RuntimeError("GEMINI_API_KEY não configurada no .env.")
 
     existing = list_feeds(feeds_path)
-    existing_urls = {f.url.strip().lower() for f in existing}
+    existing_urls = {normalize_feed_url(f.url) for f in existing}
     existing_list_text = "\n".join(f"- {f.url}" for f in existing[:30]) or "- nenhum"
 
     prompt = (
@@ -1426,7 +1454,7 @@ def discover_feeds_with_ai(
     seen_candidates: set[str] = set()
     unique_candidates: list[_FeedSuggestionRaw] = []
     for cand in suggestion_list.feeds:
-        key = cand.url.strip().lower()
+        key = normalize_feed_url(cand.url)
         if key not in seen_candidates and key not in existing_urls:
             seen_candidates.add(key)
             unique_candidates.append(cand)
@@ -1439,9 +1467,13 @@ def discover_feeds_with_ai(
             )
         dedup_final: set[str] = set()
         for res in results:
-            if res and res["url"].lower() not in dedup_final:
-                dedup_final.add(res["url"].lower())
-                valid_feeds.append(res)
+            if res:
+                norm_res_url = normalize_feed_url(res["url"])
+                if norm_res_url not in dedup_final and norm_res_url not in existing_urls:
+                    dedup_final.add(norm_res_url)
+                    res["url"] = norm_res_url
+                    res["category"] = normalize_feed_category(res.get("category"))
+                    valid_feeds.append(res)
 
     discarded = len(unique_candidates) - len(valid_feeds)
     web_logger.info(
