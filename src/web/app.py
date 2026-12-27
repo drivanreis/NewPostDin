@@ -45,6 +45,7 @@ from src.review.telegram_bot import (
 from src.web.services import (
     ENV_PATH,
     OUTPUT_DIR,
+    DuplicateFeedError,
     FeedEntry,
     attach_web_log_handler,
     discover_feeds_with_ai,
@@ -1216,6 +1217,8 @@ def put_feeds(req: FeedsSaveRequest) -> dict[str, Any]:
     try:
         saved = save_feeds(req.feeds)
         return {"ok": True, "feeds": [f.model_dump() for f in saved]}
+    except DuplicateFeedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1226,6 +1229,8 @@ def add_feed(feed: FeedEntry) -> dict[str, Any]:
         current = list_feeds()
         saved = save_feeds([*current, feed])
         return {"ok": True, "feeds": [f.model_dump() for f in saved]}
+    except DuplicateFeedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

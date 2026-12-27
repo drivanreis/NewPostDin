@@ -111,3 +111,68 @@ def test_config_feeds_yaml_higienizado() -> None:
     assert len(urls) == len(set(urls)), "config/feeds.yaml não deve conter URLs normalizadas duplicadas"
     assert all("threatpost.com" not in u for u in urls), "Feeds descontinuados devem ser removidos"
     assert all(f.category in {"seginfo", "tecnologia"} for f in feeds)
+
+
+def test_endpoints_feeds_retornam_409_conflict_para_duplicata(monkeypatch, tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    import src.web.app as web_app
+    import src.web.services as svc
+
+    feeds_yaml = tmp_path / "feeds.yaml"
+    db = Database(tmp_path / "api_feeds.db")
+    monkeypatch.delenv("APP_REQUIRE_AUTH", raising=False)
+    monkeypatch.setattr(svc, "FEEDS_PATH", feeds_yaml)
+    monkeypatch.setattr(svc, "Database", lambda: db)
+    monkeypatch.setattr(web_app, "list_feeds", lambda: svc.list_feeds(feeds_yaml))
+    monkeypatch.setattr(
+        web_app,
+        "save_feeds",
+        lambda entries: svc.save_feeds(entries, feeds_path=feeds_yaml, db=db),
+    )
+
+    with TestClient(web_app.app) as api_client:
+        created = api_client.post(
+            "/api/feeds",
+            json={
+                "name": "Dark Reading",
+                "url": "https://darkreading.com/rss.xml",
+                "category": "seginfo",
+                "enabled": True,
+            },
+        )
+        assert created.status_code == 200
+
+        dup_post = api_client.post(
+            "/api/feeds",
+            json={
+                "name": "Dark Reading WWW",
+                "url": "https://www.darkreading.com/rss.xml/?utm_source=test",
+                "category": "Cybersecurity",
+                "enabled": True,
+            },
+        )
+        assert dup_post.status_code == 409
+        assert "duplicado" in dup_post.json()["detail"].lower()
+
+        dup_put = api_client.put(
+            "/api/feeds",
+            json={
+                "feeds": [
+                    {
+                        "name": "Dark Reading",
+                        "url": "https://darkreading.com/rss.xml",
+                        "category": "seginfo",
+                        "enabled": True,
+                    },
+                    {
+                        "name": "Dark Reading WWW",
+                        "url": "https://www.darkreading.com/rss.xml/",
+                        "category": "Cybersecurity",
+                        "enabled": True,
+                    },
+                ]
+            },
+        )
+        assert dup_put.status_code == 409
+        assert "duplicado" in dup_put.json()["detail"].lower()
