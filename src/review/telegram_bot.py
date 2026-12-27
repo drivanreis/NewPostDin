@@ -454,10 +454,22 @@ def process_telegram_webhook_update(
                 http_client.close()
         return {"ok": True, "type": "callback_query"}
 
-    message = update.get("message") or update.get("edited_message") or {}
-    message_chat_id = str((message.get("chat") or {}).get("id", ""))
+    # Only fresh message updates may trigger a pipeline. Editing an old command
+    # must never enqueue another execution.
+    message = update.get("message") or {}
+    if not isinstance(message, dict):
+        return {"ok": True, "type": "ignored"}
+    chat = message.get("chat") or {}
+    message_chat_id = str(chat.get("id", ""))
     if message_chat_id != str(chat_id):
         return {"ok": True, "type": "ignored"}
+
+    if str(chat.get("type", "")).lower() in {"group", "supergroup"}:
+        owner_user_id = (os.getenv("TELEGRAM_OWNER_USER_ID") or "").strip()
+        sender_id = str((message.get("from") or {}).get("id", ""))
+        if not owner_user_id or sender_id != owner_user_id:
+            return {"ok": True, "type": "ignored"}
+
     text = str(message.get("text") or "").strip().lower()
     command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
     if command == "/solicitar_news":
@@ -466,15 +478,15 @@ def process_telegram_webhook_update(
 
 
 def configure_telegram_webhook(webhook_url: str, secret_token: str) -> dict[str, Any]:
-    """Aponta o bot para uma URL HTTPS e restringe updates aos tipos usados pelo app."""
+    """Aponta o bot para uma URL HTTPS e registra `/solicitar_news` no menu do bot."""
     parsed = urlparse(webhook_url.strip())
     if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
         raise ValueError("A URL do webhook precisa ser uma URL HTTPS pÃºblica vÃ¡lida.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", secret_token or ""):
         raise ValueError("O segredo do webhook precisa ter entre 32 e 256 caracteres seguros.")
-    token, _ = _load_telegram_config()
+    token, chat_id = _load_telegram_config()
     with httpx.Client() as client:
-        return _tg_call(
+        result = _tg_call(
             client,
             token,
             "setWebhook",
@@ -484,6 +496,28 @@ def configure_telegram_webhook(webhook_url: str, secret_token: str) -> dict[str,
                 "allowed_updates": ["message", "callback_query"],
             },
         )
+        _tg_call(
+            client,
+            token,
+            "setMyCommands",
+            {
+                "commands": [
+                    {
+                        "command": "solicitar_news",
+                        "description": "Executar Modo Real e gerar nova publicação",
+                    }
+                ],
+                "scope": {"type": "chat", "chat_id": chat_id},
+            },
+        )
+        return result
+
+
+def send_telegram_message(text: str) -> None:
+    """Envia recibo curto de status para o chat privado configurado no Telegram."""
+    token, chat_id = _load_telegram_config()
+    with httpx.Client() as client:
+        _tg_call(client, token, "sendMessage", {"chat_id": chat_id, "text": text[:TELEGRAM_MAX_TEXT]})
 
 
 def reconcile_telegram_messages(
