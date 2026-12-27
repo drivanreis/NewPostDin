@@ -29,6 +29,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'src') -Destination $PackageRoot -Recurse
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'config') -Destination $PackageRoot -Recurse
+    Copy-Item -LiteralPath (Join-Path $ProjectRoot '.gitignore') -Destination $PackageRoot
     Get-ChildItem -LiteralPath $PackageRoot -Directory -Filter '__pycache__' -Recurse | Remove-Item -Recurse -Force
     Get-ChildItem -LiteralPath $PackageRoot -File -Filter '*.pyc' -Recurse | Remove-Item -Force
     Add-Type -AssemblyName System.IO.Compression.FileSystem
