@@ -58,6 +58,28 @@ def test_lambda_returns_busy_for_http_and_retries_busy_worker(monkeypatch, tmp_p
         raise AssertionError("Busy worker invocation must fail for Lambda async retry")
 
 
+def test_lambda_serves_static_assets_without_acquiring_state_lock(monkeypatch, tmp_path: Path) -> None:
+    module = _lambda_module(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        module,
+        "_try_acquire_state_lock",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("static assets must bypass lock")),
+    )
+    monkeypatch.setattr(
+        module,
+        "_sync_from_s3",
+        lambda: (_ for _ in ()).throw(AssertionError("static assets must not sync S3")),
+    )
+    monkeypatch.setattr(module, "_asgi_handler", lambda _event, _context: {"statusCode": 200})
+
+    for method in ("GET", "HEAD"):
+        res = module.handler(
+            {"requestContext": {"http": {"method": method}}, "rawPath": "/static/app.js"},
+            None,
+        )
+        assert res["statusCode"] == 200
+
+
 def test_dynamodb_lock_uses_monotonic_version_and_conditional_release(monkeypatch, tmp_path: Path) -> None:
     module = _lambda_module(monkeypatch, tmp_path)
     calls: list[dict] = []

@@ -1207,13 +1207,17 @@ document.getElementById("btn-reset-editorial").addEventListener("click", async (
 
 /* ==================== INICIALIZAÇÃO ==================== */
 window.addEventListener("DOMContentLoaded", async () => {
-  await Promise.all([
-    loadDashboard(),
-    loadEnv(),
-    loadFeeds(),
-    loadFilters(),
-    loadDeferred(),
-    loadEditorial(),
-    pollLogsOnce(),
-  ]);
+  // AWS persists the SQLite/config snapshot under a single state lock.
+  // Loading every panel resource concurrently made all but one request return 503.
+  for (const load of [
+    loadDashboard,
+    loadEnv,
+    loadFeeds,
+    loadFilters,
+    loadDeferred,
+    loadEditorial,
+    pollLogsOnce,
+  ]) {
+    await load();
+  }
 });
