@@ -267,8 +267,10 @@ def handler(event: dict[str, Any], context: Any) -> Any:
                 _logger.info("Worker update_id=%s já concluído; ignorando duplicata.", update_id)
                 return {"ok": True, "duplicate": True}
 
-            if job_id is not None:
-                job_store.claim(job_id)
+            # A failed job needs a new request after reviewing possible external effects.
+            if job_id is not None and not job_store.claim(job_id):
+                _logger.info("Worker update_id=%s job_id=%s indisponível; ignorando duplicata.", update_id, job_id)
+                return {"ok": True, "duplicate": True}
 
             started = time.perf_counter()
             database.set_state(state_key, "running")

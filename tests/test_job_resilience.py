@@ -167,3 +167,31 @@ def test_aws_enqueue_failure_marks_job_failed(monkeypatch, tmp_path: Path) -> No
     assert row is not None
     assert row["status"] == "failed"
     assert "AccessDeniedException" in row["message"]
+
+
+def test_worker_does_not_repeat_running_or_failed_jobs(monkeypatch, tmp_path: Path) -> None:
+    import src.lambda_handler as module
+
+    db = Database(tmp_path / "duplicate.db")
+    store = JobStore(db.db_path)
+    monkeypatch.setattr(module, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(module, "Database", lambda: db)
+    monkeypatch.setattr(module, "JobStore", lambda *_args, **_kwargs: store)
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 1)
+    monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_sync_from_s3", lambda: None)
+    monkeypatch.setattr(module, "_sync_to_s3", lambda: None)
+    def unexpected_pipeline(**_kwargs):
+        raise AssertionError("Job não deve executar novamente")
+
+    monkeypatch.setattr(module, "run_pipeline", unexpected_pipeline)
+
+    for update_id, status in ((901, "running"), (902, "failed")):
+        job_id, _ = store.enqueue_remote(f"aws:{update_id}")
+        assert store.claim(job_id)
+        if status == "failed":
+            store.finish(job_id, success=False)
+        result = module.handler({"newpostdin_worker": "run_pipeline", "update_id": update_id}, None)
+        assert result == {"ok": True, "duplicate": True}
+        assert store.get_job(job_id)["status"] == status
