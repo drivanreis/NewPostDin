@@ -42,6 +42,7 @@ from src.review.telegram_bot import (
     poll_telegram_updates_once,
     process_telegram_webhook_update,
     reconcile_telegram_messages,
+    send_telegram_message,
 )
 from src.web.services import (
     ENV_PATH,
@@ -783,7 +784,24 @@ async def telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
     try:
         result = await asyncio.to_thread(process_telegram_webhook_update, update, OUTPUT_DIR)
         if result.get("type") == "request_news":
-            result["pipeline"] = _enqueue_telegram_pipeline(int(update["update_id"]))
+            try:
+                pipeline = await asyncio.to_thread(_enqueue_telegram_pipeline, int(update["update_id"]))
+            except Exception as exc:
+                _listener_logger.error("Falha ao enfileirar pedido Telegram (%s).", exc.__class__.__name__)
+                pipeline = {"running": False, "status": "failed"}
+                receipt = "Não consegui iniciar a execução agora. Tente novamente mais tarde."
+            else:
+                if pipeline.get("duplicate"):
+                    receipt = "Esta solicitação já foi registrada."
+                elif pipeline.get("status") == "busy":
+                    receipt = "Já existe uma execução em andamento. Tente novamente quando ela terminar."
+                else:
+                    receipt = "Solicitação recebida. O Modo Real foi enfileirado em segundo plano."
+            result["pipeline"] = pipeline
+            try:
+                await asyncio.to_thread(send_telegram_message, receipt)
+            except Exception as exc:
+                _listener_logger.error("Falha ao enviar recibo Telegram (%s).", exc.__class__.__name__)
         return result
     except Exception as exc:
         _listener_logger.exception("Falha ao processar update do webhook Telegram.")
