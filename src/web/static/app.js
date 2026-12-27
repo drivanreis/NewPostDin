@@ -1216,13 +1216,17 @@ window.addEventListener("DOMContentLoaded", async () => {
     showToast(messages[oauthResult] || messages.error, oauthResult === "connected" ? "ok" : "err");
     window.history.replaceState({}, document.title, window.location.pathname);
   }
-  await Promise.all([
-    loadDashboard(),
-    loadEnv(),
-    loadFeeds(),
-    loadFilters(),
-    loadDeferred(),
-    loadEditorial(),
-    pollLogsOnce(),
-  ]);
+  // AWS serializa operações que compartilham o estado SQLite no S3.
+  // Carregar os recursos iniciais em paralelo retornava 503 por contenção do lock.
+  for (const load of [
+    loadDashboard,
+    loadEnv,
+    loadFeeds,
+    loadFilters,
+    loadDeferred,
+    loadEditorial,
+    pollLogsOnce,
+  ]) {
+    await load();
+  }
 });

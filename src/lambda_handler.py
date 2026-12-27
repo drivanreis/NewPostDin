@@ -225,6 +225,12 @@ def handler(event: dict[str, Any], context: Any) -> Any:
     http = request_context.get("http") or {}
     method = str(http.get("method") or event.get("httpMethod") or "").upper()
     path = str(event.get("rawPath") or event.get("path") or "")
+    # Static assets do not read or mutate the persisted application snapshot.
+    # Serving them outside the state lock lets the browser load its JavaScript
+    # and styles while another invocation is handling a stateful request.
+    if not is_worker and method in {"GET", "HEAD"} and path.startswith("/static/"):
+        return _asgi_handler(event, context)
+
     owner = str(getattr(context, "aws_request_id", "") or uuid.uuid4().hex)
     lease_seconds = 960  # Lambda timeout is 900s; the lease outlives any running invocation.
     lock_version = _try_acquire_state_lock(owner, lease_seconds)
