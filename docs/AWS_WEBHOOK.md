@@ -42,6 +42,15 @@ Não grave os valores desses segredos no repositório. As credenciais Gemini, Te
 3. Use **Configurar webhook no Telegram**. O backend chama `setWebhook` com a URL HTTPS do stack, `secret_token` e os updates `message` e `callback_query`.
 4. Envie `/solicitar_news` ao bot; aprove ou rejeite o rascunho recebido.
 
+## Conectar uma conta X
+
+1. No Developer Portal do X, habilite OAuth 2.0 Authorization Code with PKCE e cadastre um callback. Para a Lambda, use `https://<ApiEndpoint-host>/api/x/oauth/callback`; localmente, `http://127.0.0.1:8000/api/x/oauth/callback`.
+2. Na aba **Chaves (.env)**, salve `X_CLIENT_ID`, o `X_CLIENT_SECRET` se o app for confidential client e `X_REDIRECT_URI` exatamente igual ao callback cadastrado no X. Configure também `APP_SESSION_SECRET` com pelo menos 32 caracteres aleatórios se ainda não estiver configurado na stack.
+3. Clique em **Conectar X (OAuth 2.0)** e autorize `tweet.read`, `tweet.write`, `users.read` e `offline.access`. O painel valida `state` e PKCE no callback; os tokens ficam no arquivo de estado privado, fora da resposta do navegador.
+4. Use **Testar X** para validar a sessão. O backend renova tokens expirados quando há refresh token.
+
+O fluxo usa `APP_SESSION_SECRET` para proteger o estado temporário OAuth. A variável aparece mascarada no painel e também pode ser configurada pela stack Lambda. Não coloque tokens OAuth em parâmetros de URL, no frontend ou em logs.
+
 ## GitHub Pages
 
 O portal estático é publicado por GitHub Pages em `https://drivanreis.github.io/NewPostDin/` (o caminho `NewPostDin` usa maiúsculas). O botão de login aponta para a saída `ApiEndpoint` do stack. O caminho em minúsculas retorna 404.

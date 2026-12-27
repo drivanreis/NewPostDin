@@ -8,6 +8,7 @@ import re
 import base64
 import hashlib
 import hmac
+import json
 import threading
 import time
 from collections import deque
@@ -15,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode, urlparse
+
+from cryptography.fernet import Fernet, InvalidToken
 
 import feedparser
 import httpx
@@ -54,8 +56,14 @@ EDITORIAL_PATH = STATE_DIR / "config" / "editorial_voz.md"
 OUTPUT_DIR = STATE_DIR / "output"
 
 SECRET_KEYS: frozenset[str] = frozenset(
-    {"GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN", "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY", "X_API_KEY", "X_API_SECRET", "X_ACCESS_TOKEN", "X_ACCESS_TOKEN_SECRET"}
+    {
+        "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN",
+        "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY", "APP_SESSION_SECRET", "X_CLIENT_SECRET",
+        "X_OAUTH_ACCESS_TOKEN", "X_OAUTH_REFRESH_TOKEN",
+    }
 )
+
+_PRIVATE_ENV_KEYS = ("X_OAUTH_ACCESS_TOKEN", "X_OAUTH_REFRESH_TOKEN", "X_OAUTH_TOKEN_EXPIRES_AT")
 
 DEFAULT_EDITORIAL_VOZ = """# Skill Editorial e Voz para LinkedIn
 
@@ -131,10 +139,10 @@ ENV_SCHEMA: list[dict[str, Any]] = [
     {"key": "BLUESKY_HANDLE", "label": "Handle do Bluesky", "description": "Handle da conta Bluesky.", "type": "text", "required": False, "default": "", "placeholder": "usuario.bsky.social"},
     {"key": "BLUESKY_APP_PASSWORD", "label": "App Password do Bluesky", "description": "Senha de aplicativo do Bluesky.", "type": "secret", "required": False, "default": "", "placeholder": "xxxx-xxxx-xxxx-xxxx"},
     {"key": "DEVTO_API_KEY", "label": "API Key do Dev.to", "description": "API Key criada em Settings > Extensions.", "type": "secret", "required": False, "default": "", "placeholder": "API Key"},
-    {"key": "X_API_KEY", "label": "API Key do X", "description": "Credenciais OAuth 1.0a do Developer Portal.", "type": "secret", "required": False, "default": "", "placeholder": "API Key"},
-    {"key": "X_API_SECRET", "label": "API Secret do X", "description": "Credenciais OAuth 1.0a do Developer Portal.", "type": "secret", "required": False, "default": "", "placeholder": "API Secret"},
-    {"key": "X_ACCESS_TOKEN", "label": "Access Token do X", "description": "Credenciais OAuth 1.0a com Read and Write.", "type": "secret", "required": False, "default": "", "placeholder": "Access Token"},
-    {"key": "X_ACCESS_TOKEN_SECRET", "label": "Access Token Secret do X", "description": "Credenciais OAuth 1.0a com Read and Write.", "type": "secret", "required": False, "default": "", "placeholder": "Access Token Secret"},
+    {"key": "APP_SESSION_SECRET", "label": "Segredo de sessão e OAuth", "description": "Chave aleatória com pelo menos 32 caracteres para proteger sessões administrativas e o estado OAuth.", "type": "secret", "required": False, "default": "", "placeholder": "32+ caracteres aleatórios"},
+    {"key": "X_CLIENT_ID", "label": "Client ID OAuth 2.0 do X", "description": "Client ID da aplicação X com OAuth 2.0 Authorization Code with PKCE habilitado.", "type": "text", "required": False, "default": "", "placeholder": "Client ID"},
+    {"key": "X_CLIENT_SECRET", "label": "Client Secret OAuth 2.0 do X (opcional)", "description": "Client Secret do X para cliente confidencial. Deixe vazio para cliente público com PKCE.", "type": "secret", "required": False, "default": "", "placeholder": "Client Secret"},
+    {"key": "X_REDIRECT_URI", "label": "Callback OAuth 2.0 do X", "description": "URL pública cadastrada no X, terminando em /api/x/oauth/callback.", "type": "text", "required": False, "default": "", "placeholder": "https://seu-dominio/api/x/oauth/callback"},
     {
         "key": "LINKEDIN_DOMINIOS_BLOQUEADOS",
         "label": "Domínios internos bloqueados (opcional)",
@@ -148,6 +156,8 @@ ENV_SCHEMA: list[dict[str, Any]] = [
 
 _ENV_KEYS_ORDER = [item["key"] for item in ENV_SCHEMA]
 _ENV_KEY_SET = frozenset(_ENV_KEYS_ORDER)
+_ENV_WRITE_KEYS_ORDER = [*_ENV_KEYS_ORDER, *_PRIVATE_ENV_KEYS]
+_ENV_WRITE_KEY_SET = frozenset(_ENV_WRITE_KEYS_ORDER)
 _PLACEHOLDER_MARKERS = (
     "sua_chave_aqui",
     "seu_token_aqui",
@@ -368,14 +378,14 @@ def _write_env_preserving_comments(env_path: Path, updates: dict[str, str]) -> N
             new_lines.append(line)
             continue
         key_part = line.split("=", 1)[0].strip()
-        if key_part in _ENV_KEY_SET:
+        if key_part in _ENV_WRITE_KEY_SET:
             val = updates.get(key_part, "")
             new_lines.append(f"{key_part}={val}")
             written_keys.add(key_part)
         else:
             new_lines.append(line)
 
-    for key in _ENV_KEYS_ORDER:
+    for key in _ENV_WRITE_KEYS_ORDER:
         if key not in written_keys and key in updates:
             new_lines.append(f"{key}={updates[key]}")
 
@@ -399,6 +409,138 @@ def save_env_config(
 
     web_logger.info("Configurações do arquivo .env atualizadas pelo painel local.")
     return get_env_overview(env_path)
+
+
+def _save_private_env_values(values: dict[str, str], env_path: Path = ENV_PATH) -> None:
+    """Persist OAuth tokens without exposing them through the configuration API."""
+    if set(values) - set(_PRIVATE_ENV_KEYS):
+        raise ValueError("Chaves privadas inválidas.")
+    merged = read_env_raw(env_path)
+    for key, value in values.items():
+        if any(ch in value for ch in ("\r", "\n", "\0")):
+            raise ValueError("Token OAuth inválido.")
+        merged[key] = value
+    _write_env_preserving_comments(env_path, merged)
+    load_dotenv(dotenv_path=env_path, override=True)
+
+
+def _x_oauth_value(key: str, env_path: Path) -> str:
+    return (read_env_raw(env_path).get(key) or os.getenv(key) or "").strip()
+
+
+def _fernet_for_session_secret(session_secret: str) -> Fernet:
+    if len(session_secret) < 32:
+        raise ValueError("APP_SESSION_SECRET precisa ter pelo menos 32 caracteres para o OAuth do X.")
+    key = base64.urlsafe_b64encode(hashlib.sha256(session_secret.encode("utf-8")).digest())
+    return Fernet(key)
+
+
+def create_x_oauth_authorization(
+    redirect_uri: str, session_secret: str, env_path: Path = ENV_PATH
+) -> tuple[str, str]:
+    """Create an X PKCE authorization URL and an encrypted, short-lived state cookie value."""
+    client_id = _x_oauth_value("X_CLIENT_ID", env_path)
+    if not client_id:
+        raise ValueError("Configure X_CLIENT_ID antes de conectar o X.")
+    verifier = base64.urlsafe_b64encode(os.urandom(64)).rstrip(b"=").decode("ascii")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    state = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+    payload = json.dumps({"state": state, "verifier": verifier, "created_at": int(time.time())}, separators=(",", ":")).encode()
+    cookie_value = _fernet_for_session_secret(session_secret).encrypt(payload).decode("ascii")
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "scope": "tweet.read tweet.write users.read offline.access",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    return f"https://x.com/i/oauth2/authorize?{urlencode(params)}", cookie_value
+
+
+def complete_x_oauth_authorization(
+    code: str, state: str, cookie_value: str, redirect_uri: str,
+    session_secret: str, env_path: Path = ENV_PATH,
+) -> None:
+    """Validate the one-time OAuth state and exchange the code for user-context tokens."""
+    try:
+        payload = json.loads(_fernet_for_session_secret(session_secret).decrypt(cookie_value.encode("ascii")))
+    except (InvalidToken, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("A autorização do X expirou. Inicie a conexão novamente.") from exc
+    if int(time.time()) - int(payload.get("created_at", 0)) > 600:
+        raise ValueError("A autorização do X expirou. Inicie a conexão novamente.")
+    if not hmac.compare_digest(str(payload.get("state", "")), state):
+        raise ValueError("State OAuth inválido. Inicie a conexão novamente.")
+    client_id = _x_oauth_value("X_CLIENT_ID", env_path)
+    client_secret = _x_oauth_value("X_CLIENT_SECRET", env_path)
+    form = {
+        "grant_type": "authorization_code", "code": code,
+        "redirect_uri": redirect_uri, "code_verifier": str(payload["verifier"]),
+    }
+    if not client_secret:
+        form["client_id"] = client_id
+    try:
+        response = httpx.post(
+            "https://api.x.com/2/oauth2/token", data=form,
+            auth=(client_id, client_secret) if client_secret else None, timeout=20.0,
+        )
+    except httpx.HTTPError as exc:
+        raise ValueError("Não foi possível concluir a autorização com o X.") from exc
+    if response.status_code != 200:
+        raise ValueError("O X recusou a autorização. Confira o Client ID, o callback e as permissões do aplicativo.")
+    tokens = response.json()
+    access_token = str(tokens.get("access_token") or "")
+    refresh_token = str(tokens.get("refresh_token") or "")
+    if not access_token:
+        raise ValueError("O X não retornou um access token.")
+    expires_at = str(int(time.time()) + int(tokens.get("expires_in") or 7200))
+    private_values = {
+        "X_OAUTH_ACCESS_TOKEN": access_token,
+        "X_OAUTH_REFRESH_TOKEN": refresh_token,
+        "X_OAUTH_TOKEN_EXPIRES_AT": expires_at,
+    }
+    _save_private_env_values(private_values, env_path)
+
+
+def _valid_x_access_token(env_path: Path) -> str:
+    access_token = _x_oauth_value("X_OAUTH_ACCESS_TOKEN", env_path)
+    refresh_token = _x_oauth_value("X_OAUTH_REFRESH_TOKEN", env_path)
+    expires_at = _x_oauth_value("X_OAUTH_TOKEN_EXPIRES_AT", env_path)
+    if not access_token:
+        return ""
+    try:
+        expires_soon = bool(expires_at) and int(expires_at) <= int(time.time()) + 60
+    except ValueError:
+        expires_soon = True
+    if not expires_soon:
+        return access_token
+    if not refresh_token:
+        return ""
+    client_id = _x_oauth_value("X_CLIENT_ID", env_path)
+    client_secret = _x_oauth_value("X_CLIENT_SECRET", env_path)
+    form = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+    if not client_secret:
+        form["client_id"] = client_id
+    try:
+        response = httpx.post(
+            "https://api.x.com/2/oauth2/token", data=form,
+            auth=(client_id, client_secret) if client_secret else None, timeout=20.0,
+        )
+    except httpx.HTTPError:
+        return ""
+    if response.status_code != 200:
+        return ""
+    tokens = response.json()
+    access_token = str(tokens.get("access_token") or "")
+    if not access_token:
+        return ""
+    _save_private_env_values({
+        "X_OAUTH_ACCESS_TOKEN": access_token,
+        "X_OAUTH_REFRESH_TOKEN": str(tokens.get("refresh_token") or refresh_token),
+        "X_OAUTH_TOKEN_EXPIRES_AT": str(int(time.time()) + int(tokens.get("expires_in") or 7200)),
+    }, env_path)
+    return access_token
 
 
 def _resolve_effective_value(key: str, override: str | None, env_path: Path = ENV_PATH) -> str:
@@ -847,33 +989,17 @@ def test_devto_connection(api_key_override: str | None = None, env_path: Path = 
     return _test_result("devto", started, True, response.status_code, "Conectado", f"Perfil autenticado: {name}.")
 
 
-def test_x_connection(api_key_override: str | None = None, api_secret_override: str | None = None, access_token_override: str | None = None, access_token_secret_override: str | None = None, env_path: Path = ENV_PATH) -> ApiTestResult:
+def test_x_connection(env_path: Path = ENV_PATH) -> ApiTestResult:
     started = time.perf_counter()
-    keys = {
-        "oauth_consumer_key": _resolve_effective_value("X_API_KEY", api_key_override, env_path),
-        "oauth_consumer_secret": _resolve_effective_value("X_API_SECRET", api_secret_override, env_path),
-        "oauth_token": _resolve_effective_value("X_ACCESS_TOKEN", access_token_override, env_path),
-        "oauth_token_secret": _resolve_effective_value("X_ACCESS_TOKEN_SECRET", access_token_secret_override, env_path),
-    }
-    if not all(keys.values()):
-        return _test_result("x", started, False, None, "Credenciais ausentes", "Preencha X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN e X_ACCESS_TOKEN_SECRET.")
-    for value in keys.values():
-        if any(ch.isspace() or ch in "\r\n\0" for ch in value):
-            return _test_result("x", started, False, 400, "Credenciais inválidas", "As credenciais OAuth do X não podem conter espaços ou quebras de linha.")
-    url = "https://api.x.com/2/users/me"
-    oauth = {"oauth_consumer_key": keys["oauth_consumer_key"], "oauth_nonce": base64.b16encode(os.urandom(16)).decode().lower(), "oauth_signature_method": "HMAC-SHA1", "oauth_timestamp": str(int(time.time())), "oauth_token": keys["oauth_token"], "oauth_version": "1.0"}
-    encoded = lambda value: quote(str(value), safe="~-._")
-    params = "&".join(f"{encoded(k)}={encoded(v)}" for k, v in sorted(oauth.items()))
-    base = "&".join(("GET", encoded(url), encoded(params)))
-    signing_key = f"{encoded(keys['oauth_consumer_secret'])}&{encoded(keys['oauth_token_secret'])}"
-    oauth["oauth_signature"] = base64.b64encode(hmac.new(signing_key.encode(), base.encode(), hashlib.sha1).digest()).decode()
-    auth = "OAuth " + ", ".join(f'{encoded(k)}="{encoded(v)}"' for k, v in sorted(oauth.items()))
+    access_token = _valid_x_access_token(env_path)
+    if not access_token:
+        return _test_result("x", started, False, None, "X não conectado", "Configure o Client ID e use Conectar X (OAuth 2.0) para autorizar a conta.")
     try:
-        response = httpx.get(url, headers={"Authorization": auth}, timeout=20.0)
+        response = httpx.get("https://api.x.com/2/users/me", headers={"Authorization": f"Bearer {access_token}"}, timeout=20.0)
     except httpx.HTTPError as exc:
         return _test_result("x", started, False, None, "Erro de conexão", f"Não foi possível conectar à API do X: {exc}")
     if response.status_code != 200:
-        return _test_result("x", started, False, response.status_code, "Falha na autenticação", f"A API do X retornou HTTP {response.status_code}. Confira as quatro credenciais e a permissão Read and Write.")
+        return _test_result("x", started, False, response.status_code, "Falha na autenticação", f"A API do X retornou HTTP {response.status_code}. Reconecte a conta pelo OAuth 2.0.")
     data = response.json().get("data") or {}
     return _test_result("x", started, bool(data.get("id")), response.status_code, "Conectado" if data.get("id") else "Resposta incompleta", f"Conta autenticada: @{data.get('username')}." if data.get("id") else "A API não retornou os dados do usuário.")
 
