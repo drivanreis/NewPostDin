@@ -58,7 +58,7 @@ OUTPUT_DIR = STATE_DIR / "output"
 SECRET_KEYS: frozenset[str] = frozenset(
     {
         "GEMINI_API_KEY", "TELEGRAM_BOT_TOKEN", "LINKEDIN_ACCESS_TOKEN",
-        "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY", "X_CLIENT_SECRET",
+        "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY", "APP_SESSION_SECRET", "X_CLIENT_SECRET",
         "X_OAUTH_ACCESS_TOKEN", "X_OAUTH_REFRESH_TOKEN",
     }
 )
@@ -139,6 +139,7 @@ ENV_SCHEMA: list[dict[str, Any]] = [
     {"key": "BLUESKY_HANDLE", "label": "Handle do Bluesky", "description": "Handle da conta Bluesky.", "type": "text", "required": False, "default": "", "placeholder": "usuario.bsky.social"},
     {"key": "BLUESKY_APP_PASSWORD", "label": "App Password do Bluesky", "description": "Senha de aplicativo do Bluesky.", "type": "secret", "required": False, "default": "", "placeholder": "xxxx-xxxx-xxxx-xxxx"},
     {"key": "DEVTO_API_KEY", "label": "API Key do Dev.to", "description": "API Key criada em Settings > Extensions.", "type": "secret", "required": False, "default": "", "placeholder": "API Key"},
+    {"key": "APP_SESSION_SECRET", "label": "Segredo de sessão e OAuth", "description": "Chave aleatória com pelo menos 32 caracteres para proteger sessões administrativas e o estado OAuth.", "type": "secret", "required": False, "default": "", "placeholder": "32+ caracteres aleatórios"},
     {"key": "X_CLIENT_ID", "label": "Client ID OAuth 2.0 do X", "description": "Client ID da aplicação X com OAuth 2.0 Authorization Code with PKCE habilitado.", "type": "text", "required": False, "default": "", "placeholder": "Client ID"},
     {"key": "X_CLIENT_SECRET", "label": "Client Secret OAuth 2.0 do X (opcional)", "description": "Client Secret do X para cliente confidencial. Deixe vazio para cliente público com PKCE.", "type": "secret", "required": False, "default": "", "placeholder": "Client Secret"},
     {"key": "X_REDIRECT_URI", "label": "Callback OAuth 2.0 do X", "description": "URL pública cadastrada no X, terminando em /api/x/oauth/callback.", "type": "text", "required": False, "default": "", "placeholder": "https://seu-dominio/api/x/oauth/callback"},
