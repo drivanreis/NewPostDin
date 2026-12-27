@@ -56,6 +56,7 @@ from src.web.services import (
     pipeline_manager,
     publish_deferred_item,
     read_editorial_voice,
+    read_env_raw,
     reject_deferred_item,
     reset_editorial_voice,
     safe_read_output_post,
@@ -567,7 +568,7 @@ _X_OAUTH_COOKIE = "newpostdin_x_oauth"
 
 
 def _x_oauth_redirect_uri(request: Request) -> str:
-    configured = (os.getenv("X_REDIRECT_URI") or "").strip()
+    configured = (read_env_raw().get("X_REDIRECT_URI") or os.getenv("X_REDIRECT_URI") or "").strip()
     parsed = urlparse(configured)
     if (
         parsed.scheme not in {"http", "https"}

@@ -135,7 +135,12 @@ def test_x_oauth_start_sets_http_only_lax_cookie_and_validates_callback(monkeypa
     monkeypatch.delenv("APP_REQUIRE_AUTH", raising=False)
     monkeypatch.setenv("APP_SESSION_SECRET", SESSION_SECRET)
     monkeypatch.setenv("X_CLIENT_ID", "client-id")
-    monkeypatch.setenv("X_REDIRECT_URI", "http://testserver/api/x/oauth/callback")
+    monkeypatch.delenv("X_REDIRECT_URI", raising=False)
+    monkeypatch.setattr(
+        web_app,
+        "read_env_raw",
+        lambda: {"X_REDIRECT_URI": "http://testserver/api/x/oauth/callback"},
+    )
 
     with TestClient(web_app.app, follow_redirects=False) as client:
         response = client.get("/api/x/oauth/start")
