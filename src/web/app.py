@@ -365,7 +365,17 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
         origin = (request.headers.get("origin") or "").strip().lower()
         configured_origins = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_ORIGINS") or "").split(",") if item.strip()}
         api_gateway_origin = _is_api_gateway_host(host_header) and origin == f"https://{host_header}"
-        if origin and origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_origin:
+        api_gateway_null_origin = (
+            origin == "null"
+            and _is_api_gateway_host(host_header)
+            and sec_fetch == "same-origin"
+        )
+        if (
+            origin
+            and origin not in _ALLOWED_ORIGINS | configured_origins
+            and not api_gateway_origin
+            and not api_gateway_null_origin
+        ):
             return JSONResponse(status_code=403, content={"detail": "Origem não autorizada."})
 
         referer = (request.headers.get("referer") or "").strip()
