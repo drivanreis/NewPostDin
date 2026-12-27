@@ -546,7 +546,7 @@ async function runSingleApiTest(service) {
     }),
     bluesky: () => ({ handle: (document.getElementById("env-BLUESKY_HANDLE")?.value || "").trim() || null, app_password: (document.getElementById("env-BLUESKY_APP_PASSWORD")?.value || "").trim() || null }),
     devto: () => ({ api_key: (document.getElementById("env-DEVTO_API_KEY")?.value || "").trim() || null }),
-    x: () => ({ api_key: (document.getElementById("env-X_API_KEY")?.value || "").trim() || null, api_secret: (document.getElementById("env-X_API_SECRET")?.value || "").trim() || null, access_token: (document.getElementById("env-X_ACCESS_TOKEN")?.value || "").trim() || null, access_token_secret: (document.getElementById("env-X_ACCESS_TOKEN_SECRET")?.value || "").trim() || null }),
+    x: () => ({}),
   };
 
   const resultBox = document.getElementById(`result-test-${service}`);
@@ -1193,6 +1193,15 @@ document.getElementById("btn-reset-editorial").addEventListener("click", async (
 
 /* ==================== INICIALIZAÇÃO ==================== */
 window.addEventListener("DOMContentLoaded", async () => {
+  document.getElementById("btn-connect-x").addEventListener("click", () => {
+    window.location.assign("/api/x/oauth/start");
+  });
+  const oauthResult = new URLSearchParams(window.location.search).get("x_oauth");
+  if (oauthResult) {
+    const messages = { connected: "Conta X conectada com OAuth 2.0.", denied: "A autorização do X foi cancelada.", error: "Não foi possível conectar o X. Confira a configuração e tente novamente." };
+    showToast(messages[oauthResult] || messages.error, oauthResult === "connected" ? "ok" : "err");
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
   await Promise.all([
     loadDashboard(),
     loadEnv(),

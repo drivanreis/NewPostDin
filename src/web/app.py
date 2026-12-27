@@ -69,6 +69,8 @@ from src.web.services import (
     test_telegram_connection,
     test_bluesky_connection,
     test_devto_connection,
+    create_x_oauth_authorization,
+    complete_x_oauth_authorization,
     test_x_connection,
     update_deferred_item,
 )
@@ -307,7 +309,9 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
         return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
 
-    if _admin_auth_required() and request.url.path not in {"/login", "/telegram/webhook"} and not request.url.path.startswith("/static/"):
+    # The callback is protected by the one-time encrypted OAuth state cookie.
+    # The admin cookie is SameSite=Strict and would not accompany X's cross-site redirect.
+    if _admin_auth_required() and request.url.path not in {"/login", "/telegram/webhook", "/api/x/oauth/callback"} and not request.url.path.startswith("/static/"):
         if not _valid_admin_session(request):
             if request.url.path.startswith("/api/") or request.url.path == "/logout":
                 return JSONResponse(status_code=401, content={"detail": "Authentication required."})
@@ -386,13 +390,6 @@ class BlueskyTestRequest(BaseModel):
 
 class DevtoTestRequest(BaseModel):
     api_key: str | None = None
-
-
-class XTestRequest(BaseModel):
-    api_key: str | None = None
-    api_secret: str | None = None
-    access_token: str | None = None
-    access_token_secret: str | None = None
 
 
 class PipelineRunRequest(BaseModel):
@@ -562,9 +559,85 @@ def test_devto_endpoint(req: DevtoTestRequest | None = None) -> dict[str, Any]:
 
 
 @app.post("/api/test/x")
-def test_x_endpoint(req: XTestRequest | None = None) -> dict[str, Any]:
-    body = req or XTestRequest()
-    return test_x_connection(body.api_key, body.api_secret, body.access_token, body.access_token_secret).model_dump()
+def test_x_endpoint() -> dict[str, Any]:
+    return test_x_connection().model_dump()
+
+
+_X_OAUTH_COOKIE = "newpostdin_x_oauth"
+
+
+def _x_oauth_redirect_uri(request: Request) -> str:
+    configured = (os.getenv("X_REDIRECT_URI") or "").strip()
+    parsed = urlparse(configured)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path != "/api/x/oauth/callback"
+    ):
+        raise HTTPException(status_code=503, detail="Configure X_REDIRECT_URI com o callback /api/x/oauth/callback.")
+    request_host = (request.headers.get("host") or "").split(",", 1)[0].strip().lower()
+    request_scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",", 1)[0].strip().lower()
+    if parsed.netloc.lower() != request_host or parsed.scheme.lower() != request_scheme:
+        raise HTTPException(status_code=400, detail="X_REDIRECT_URI precisa corresponder à origem atual do painel.")
+    return configured
+
+
+@app.get("/api/x/oauth/start")
+def start_x_oauth(request: Request) -> RedirectResponse:
+    session_secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    try:
+        authorization_url, cookie_value = create_x_oauth_authorization(
+            _x_oauth_redirect_uri(request), session_secret
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",", 1)[0].strip()
+    response = RedirectResponse(authorization_url, status_code=303)
+    response.set_cookie(
+        _X_OAUTH_COOKIE, cookie_value, max_age=600, httponly=True,
+        secure=forwarded_proto == "https", samesite="lax", path="/api/x/oauth",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.get("/api/x/oauth/callback")
+def finish_x_oauth(
+    request: Request,
+    code: str | None = Query(default=None, max_length=2048),
+    state: str | None = Query(default=None, max_length=256),
+    error: str | None = Query(default=None, max_length=100),
+) -> RedirectResponse:
+    response = RedirectResponse("/?x_oauth=denied" if error else "/?x_oauth=error", status_code=303)
+    response.delete_cookie(_X_OAUTH_COOKIE, path="/api/x/oauth")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if error:
+        return response
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="Callback OAuth do X incompleto.")
+    session_secret = (os.getenv("APP_SESSION_SECRET") or "").strip()
+    try:
+        complete_x_oauth_authorization(
+            code, state, request.cookies.get(_X_OAUTH_COOKIE, ""),
+            _x_oauth_redirect_uri(request), session_secret,
+        )
+    except (ValueError, RuntimeError, OSError):
+        response = RedirectResponse("/?x_oauth=error", status_code=303)
+        response.delete_cookie(_X_OAUTH_COOKIE, path="/api/x/oauth")
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+    response = RedirectResponse("/?x_oauth=connected", status_code=303)
+    response.delete_cookie(_X_OAUTH_COOKIE, path="/api/x/oauth")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.post("/api/telegram/discover-chat")
