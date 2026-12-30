@@ -39,6 +39,8 @@ class RascunhoIA(_PostTextMixin):
     hashtags: list[str] = Field(default_factory=list, max_length=3)
     por_que_funciona: str
     dados_para_confirmar: list[str] = Field(default_factory=list)
+    short_social: str = Field(default="", max_length=280)
+    article_summary: str = Field(default="", max_length=3_000)
 
 
 class RefinoIA(_PostTextMixin):
@@ -88,7 +90,7 @@ def build_draft_prompt(
     """Monta o prompt de geração do rascunho delimitando artigo e briefing em tags XML."""
     briefing_bloco = f"\n<briefing>\n{briefing.strip()}\n</briefing>\n" if briefing.strip() else ""
     return (
-        "Transforme o artigo abaixo em um rascunho autoral de post para o LinkedIn, 100% em português do Brasil.\n"
+        "Transforme o artigo abaixo em variações editoriais para redes sociais, 100% em português do Brasil.\n"
         "Use ortografia padrão do português do Brasil com acentuação gráfica completa (ex.: inteligência, decisões, soluções, não).\n"
         "Se o artigo original estiver em inglês, sintetize e escreva toda a análise em português técnico natural.\n"
         "Priorize impacto em infraestrutura, prevenção, arquitetura enxuta e lições práticas aplicáveis, "
@@ -102,8 +104,11 @@ def build_draft_prompt(
         "Instruções de saída:\n"
         "- titulo: nome interno curto do rascunho em pt-BR.\n"
         "- gancho: apenas a primeira linha (específica e técnica, sem abertura genérica e sem Markdown).\n"
+        "- gancho + corpo: versão linkedin, em narrativa com contexto, análise e conclusão prática.\n"
         f"- corpo: parágrafos curtos em texto puro (sem **negrito**, # títulos ou travessões em cadeia); "
         f"gancho + corpo devem somar no máximo {LIMITE_CARACTERES_POST} caracteres.\n"
+        "- short_social: uma versão autônoma para X/Bluesky, com no máximo 280 caracteres.\n"
+        "- article_summary: resumo opcional em Markdown para Dev.to; use string vazia se não houver conteúdo adequado.\n"
         "- hashtags: 0 a 3 termos específicos sem '#'.\n"
         "- por_que_funciona: 1 a 2 frases explicando o ângulo editorial.\n"
         "- dados_para_confirmar: lista de pontos que precisam de conferência ou preenchimento."
