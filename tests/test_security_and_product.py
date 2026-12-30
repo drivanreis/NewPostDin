@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -74,10 +75,8 @@ def test_telegram_webhook_auth_mode_and_request_news(monkeypatch) -> None:
         assert accepted.json()["pipeline"]["running"] is True
 
 
-def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
+def test_bootstrap_login_nao_autentica_no_painel(monkeypatch) -> None:
     monkeypatch.setenv("APP_REQUIRE_AUTH", "1")
-    monkeypatch.setenv("APP_ADMIN_USERNAME", "owner")
-    monkeypatch.setenv("APP_ADMIN_PASSWORD", "a-long-test-password-123")
     monkeypatch.setenv("APP_SESSION_SECRET", "session-secret-for-tests-at-least-32-chars")
 
     with TestClient(app, follow_redirects=False) as auth_client:
@@ -88,16 +87,13 @@ def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
         bad_login = auth_client.post("/login", data={"username": "owner", "password": "wrong"})
         assert bad_login.status_code == 401
 
-        good_login = auth_client.post(
-            "/login",
-            data={"username": "owner", "password": "a-long-test-password-123"},
+        bootstrap = auth_client.post(
+            "/login", data={"username": "Admin", "password": "Admin"}
         )
-        assert good_login.status_code == 303
-        assert "newpostdin_session" in good_login.cookies
-        assert auth_client.get("/api/health").status_code == 200
-
-        logged_out = auth_client.post("/logout")
-        assert logged_out.status_code == 303
+        assert bootstrap.status_code == 303
+        assert bootstrap.headers["location"] == "/register"
+        assert "newpostdin_bootstrap" in bootstrap.cookies
+        assert "newpostdin_session" not in bootstrap.cookies
         assert auth_client.get("/api/health").status_code == 401
 
 
@@ -304,7 +300,7 @@ def test_pipeline_dry_run_e_filtros() -> None:
     assert rascunho_final.corpo
     # Em dry-run ha [CONFIRMAR: ...] proposital que bloqueia publicacao automatica
     assert preflight.liberado is False
-    assert os.path.basename(ROOT_DIR) == "NewPostDin"
+    assert (ROOT_DIR / "src").is_dir()
 
 
 def test_secret_masking_filter_httpx_url() -> None:
@@ -517,6 +513,70 @@ def test_telegram_3_botoes_reconciliacao_e_offset(tmp_path: Path, monkeypatch) -
     summary = tg_mod.reconcile_telegram_messages(out_dir, db)
     assert summary["imported_orphans"] == 1
     assert len(db.list_deferred_posts()) == 2
+
+
+def test_telegram_approve_all_persists_each_channel_and_retries_only_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import src.review.telegram_bot as tg_mod
+    from src.db.database import Database
+    from src.publish.base import PublishResult, PublisherError
+
+    db = Database(tmp_path / "multi.db")
+    out_dir = tmp_path / "output"
+    out_dir.mkdir()
+    md = out_dir / "20261230-multi.md"
+    md.write_text("# Multi\n\n---\n\nTexto narrativo para as duas redes.", encoding="utf-8")
+    db.upsert_article("https://example.test/multi", "Multi", source="Test")
+    article = db.get_next_pending_article()
+    assert article is not None
+    post_id = db.save_post(
+        article["id"], "Multi", "Hook", "Texto narrativo para as duas redes.",
+        "awaiting_telegram", True, str(md), "Resumo curto para Bluesky",
+    )
+    db.mark_article_status(article["id"], "processed")
+
+    calls: list[str] = []
+    fail_bluesky = True
+
+    def fake_publish(platform: str, body: str, short_social: str = "") -> PublishResult:
+        nonlocal fail_bluesky
+        calls.append(platform)
+        if platform == "bluesky" and fail_bluesky:
+            raise PublisherError("bluesky", "fake network error")
+        assert short_social == "Resumo curto para Bluesky"
+        return PublishResult(platform, f"{platform}-id")
+
+    monkeypatch.setattr(tg_mod, "_publish_to_channel", fake_publish)
+    answers: list[dict] = []
+    monkeypatch.setattr(
+        tg_mod,
+        "_tg_call",
+        lambda client, token, method, payload, timeout_s=15.0: answers.append(payload)
+        or {"ok": True, "result": {}},
+    )
+    callback = {
+        "id": "cb-multi",
+        "data": f"approve_all:{tg_mod.short_file_id(md.name)}",
+        "message": {"message_id": 77, "chat": {"id": "owner-chat"}},
+    }
+
+    tg_mod._handle_callback(None, "fake", "owner-chat", callback, out_dir, db, {md.name})
+    status = json.loads(db.get_post(post_id)["publication_status_json"])
+    assert calls == ["linkedin", "bluesky"]
+    assert status["linkedin"]["status"] == "published"
+    assert status["bluesky"]["status"] == "failed"
+    assert md.exists()
+    assert any("Publicação parcial" in item.get("text", "") for item in answers)
+
+    fail_bluesky = False
+    calls.clear()
+    callback["id"] = "cb-retry"
+    tg_mod._handle_callback(None, "fake", "owner-chat", callback, out_dir, db, {md.name})
+    status = json.loads(db.get_post(post_id)["publication_status_json"])
+    assert calls == ["bluesky"]
+    assert status["bluesky"]["status"] == "published"
+    assert not md.exists()
 
     monkeypatch.setattr(tg_mod, "_load_telegram_config", lambda: ("123456:fake", "8030083340"))
     calls.clear()
