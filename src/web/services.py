@@ -549,6 +549,11 @@ def _valid_x_access_token(env_path: Path) -> str:
     return access_token
 
 
+def get_x_access_token(env_path: Path = ENV_PATH) -> str:
+    """Return a valid OAuth 2.0 access token, refreshing it when required."""
+    return _valid_x_access_token(env_path)
+
+
 def _resolve_effective_value(key: str, override: str | None, env_path: Path = ENV_PATH) -> str:
     env_map = read_env_raw(env_path)
     saved = (env_map.get(key) or os.getenv(key, "")).strip()

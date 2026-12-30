@@ -21,6 +21,7 @@ from src.db.database import Database
 from src.publish.base import PublishResult, PublisherError
 from src.publish.bluesky_client import BlueskyPublisher
 from src.publish.linkedin_client import LinkedInError, LinkedInPublisher, publish_post
+from src.publish.x_client import XPublisher
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ def _send_for_review(
     approve_all_cb = f"approve_all:{file_id}"
     approve_linkedin_cb = f"approve_linkedin:{file_id}"
     approve_bluesky_cb = f"approve_bluesky:{file_id}"
+    approve_x_cb = f"approve_x:{file_id}"
     defer_cb = f"defer:{file_id}"
     reject_cb = f"reject:{file_id}"
 
@@ -177,6 +179,9 @@ def _send_for_review(
                 ],
                 [
                     {"text": "🦋 Só Bluesky", "callback_data": approve_bluesky_cb},
+                    {"text": "𝕏 Só X", "callback_data": approve_x_cb},
+                ],
+                [
                     {"text": "⏳ Decidir depois", "callback_data": defer_cb},
                 ],
                 [
@@ -254,6 +259,8 @@ def _publish_to_channel(platform: str, body: str, short_social: str = "") -> Pub
         return LinkedInPublisher(publish_fn=publish_post).publish(body)
     if platform == "bluesky":
         return BlueskyPublisher().publish(short_social or body)
+    if platform == "x":
+        return XPublisher().publish(short_social or body)
     raise PublisherError(platform, "Canal de publicação não suportado.")
 
 
@@ -282,7 +289,7 @@ def _handle_callback(
 
     action, short_id = data.split(":", 1)
     if action not in (
-        "approve", "approve_all", "approve_linkedin", "approve_bluesky", "defer", "reject"
+        "approve", "approve_all", "approve_linkedin", "approve_bluesky", "approve_x", "defer", "reject"
     ) or not re.fullmatch(r"[0-9a-f]{16}", short_id):
         _answer_callback(client, token, callback_id, "Dados inválidos.")
         return
@@ -314,16 +321,18 @@ def _handle_callback(
     filename = target_path.name
     body = extract_post_body(target_path)
 
-    if action in ("approve", "approve_all", "approve_linkedin", "approve_bluesky"):
+    if action in ("approve", "approve_all", "approve_linkedin", "approve_bluesky", "approve_x"):
         post_record = db.get_post_by_filename(filename)
         if not post_record:
             _answer_callback(client, token, callback_id, "Registro do rascunho não encontrado.", show_alert=True)
             return
         targets = (
-            ["linkedin", "bluesky"]
+            ["linkedin", "bluesky", "x"]
             if action == "approve_all"
             else ["bluesky"]
             if action == "approve_bluesky"
+            else ["x"]
+            if action == "approve_x"
             else ["linkedin"]
         )
         try:
@@ -384,10 +393,11 @@ def _handle_callback(
         if len(targets) == 1:
             platform = targets[0]
             post_id = str(saved_results[platform].get("post_id") or "")
-            platform_label = "LinkedIn" if platform == "linkedin" else "Bluesky"
+            platform_label = {"linkedin": "LinkedIn", "bluesky": "Bluesky", "x": "X"}[platform]
             receipt = f"✅ Publicado no {platform_label} ({post_id}): {filename}"
         else:
-            receipt = f"✅ Publicado no LinkedIn e Bluesky: {filename}"
+            labels = {"linkedin": "LinkedIn", "bluesky": "Bluesky", "x": "X"}
+            receipt = f"✅ Publicado em {', '.join(labels[name] for name in targets)}: {filename}"
         _answer_callback(client, token, callback_id, "Publicação concluída.")
         if message_id is not None:
             _edit_message(client, token, chat_id, int(message_id), receipt)
