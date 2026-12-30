@@ -304,7 +304,7 @@ def test_pipeline_dry_run_e_filtros() -> None:
     assert rascunho_final.corpo
     # Em dry-run ha [CONFIRMAR: ...] proposital que bloqueia publicacao automatica
     assert preflight.liberado is False
-    assert os.path.basename(ROOT_DIR) == "NewPostDin"
+    assert (ROOT_DIR / "src").is_dir()
 
 
 def test_secret_masking_filter_httpx_url() -> None:

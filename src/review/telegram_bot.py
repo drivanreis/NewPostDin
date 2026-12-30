@@ -296,6 +296,23 @@ def _handle_callback(
     body = extract_post_body(target_path)
 
     if action == "approve":
+        if db.get_state("social_paused_linkedin", "false") == "true":
+            post_record = db.get_post_by_filename(filename)
+            if post_record:
+                db.update_post_publication_status(
+                    int(post_record["id"]),
+                    "linkedin",
+                    "paused",
+                    error="Publicação desativada nesta rede.",
+                )
+            _answer_callback(
+                client,
+                token,
+                callback_id,
+                "LinkedIn está pausado. Retome a rede e tente novamente.",
+                show_alert=True,
+            )
+            return
         try:
             post_id = publish_post(body)
         except LinkedInError as exc:

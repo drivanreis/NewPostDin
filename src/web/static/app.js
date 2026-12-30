@@ -380,9 +380,16 @@ function renderEnvForm(data) {
   envBadge.textContent = data.env_exists ? ".env ativo" : ".env será criado ao salvar";
 
   const container = document.getElementById("env-fields-container");
+  const socialContainer = document.getElementById("social-env-fields-container");
   container.innerHTML = "";
+  socialContainer.innerHTML = "";
+  const socialKeys = new Set([
+    "LINKEDIN_ACCESS_TOKEN", "BLUESKY_HANDLE", "BLUESKY_APP_PASSWORD", "DEVTO_API_KEY",
+    "X_CLIENT_ID", "X_CLIENT_SECRET", "X_REDIRECT_URI",
+  ]);
 
   for (const field of state.envFields) {
+    const targetContainer = socialKeys.has(field.key) ? socialContainer : container;
     const wrap = document.createElement("div");
     wrap.className = "env-field";
 
@@ -461,7 +468,7 @@ function renderEnvForm(data) {
     help.textContent = field.description + (field.type === "secret" && field.configured ? ` | Atual: ${field.masked_value}` : "");
     wrap.appendChild(help);
 
-    container.appendChild(wrap);
+    targetContainer.appendChild(wrap);
   }
 }
 
@@ -474,33 +481,83 @@ async function loadEnv() {
   }
 }
 
-document.getElementById("form-env").addEventListener("submit", async (e) => {
+async function saveEnvForm(e, socialOnly) {
   e.preventDefault();
-  const btn = document.getElementById("btn-save-env");
+  const btn = e.submitter;
   btn.disabled = true;
   try {
     const values = {};
+    const keys = [];
     for (const field of state.envFields) {
       const el = document.getElementById(`env-${field.key}`);
       if (!el) continue;
+      const isSocial = el.closest("#social-env-fields-container") !== null;
+      if (isSocial !== socialOnly) continue;
       values[field.key] = el.value;
+      keys.push(field.key);
     }
     const updated = await apiJson("/api/env", {
       method: "POST",
       body: JSON.stringify({
         values,
-        clear_keys: Array.from(state.clearSecrets),
+        clear_keys: Array.from(state.clearSecrets).filter((key) => keys.includes(key)),
       }),
     });
     renderEnvForm(updated);
     await loadDashboard();
-    showToast("Chaves salvas com segurança no .env.", "ok");
+    showToast(socialOnly ? "Credenciais sociais salvas com segurança no .env." : "Chaves salvas com segurança no .env.", "ok");
   } catch (err) {
     showToast(err.message, "err");
   } finally {
     btn.disabled = false;
   }
-});
+}
+
+document.getElementById("form-env").addEventListener("submit", (e) => saveEnvForm(e, false));
+document.getElementById("form-social-env").addEventListener("submit", (e) => saveEnvForm(e, true));
+
+const SOCIAL_LABELS = { linkedin: "LinkedIn", bluesky: "Bluesky", devto: "Dev.to", x: "X" };
+
+async function loadSocialNetworkControls() {
+  try {
+    const states = await apiJson("/api/social-networks");
+    const container = document.getElementById("social-network-controls");
+    container.innerHTML = "";
+    for (const [network, label] of Object.entries(SOCIAL_LABELS)) {
+      const card = document.createElement("label");
+      card.className = "test-box";
+      const toggle = document.createElement("input");
+      toggle.type = "checkbox";
+      toggle.checked = Boolean(states[network]?.paused);
+      const title = document.createElement("strong");
+      title.textContent = `${label} — Pausado`;
+      const detail = document.createElement("span");
+      detail.className = "field-help";
+      detail.textContent = toggle.checked ? "Publicações bloqueadas" : "Publicação habilitada";
+      toggle.addEventListener("change", async () => {
+        toggle.disabled = true;
+        try {
+          const res = await apiJson(`/api/social-networks/${network}/pause`, {
+            method: "POST",
+            body: JSON.stringify({ paused: toggle.checked }),
+          });
+          toggle.checked = res.paused;
+          detail.textContent = res.paused ? "Publicações bloqueadas" : "Publicação habilitada";
+          showToast(`${label}: ${res.paused ? "pausado" : "retomado"}.`, "ok");
+        } catch (err) {
+          toggle.checked = !toggle.checked;
+          showToast(err.message, "err");
+        } finally {
+          toggle.disabled = false;
+        }
+      });
+      card.append(toggle, title, detail);
+      container.appendChild(card);
+    }
+  } catch (err) {
+    showToast(`Erro ao carregar estados das redes: ${err.message}`, "err");
+  }
+}
 
 async function discoverTelegramChat() {
   const btn = document.getElementById("btn-discover-chat");
@@ -1232,6 +1289,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   for (const load of [
     loadDashboard,
     loadEnv,
+    loadSocialNetworkControls,
     loadFeeds,
     loadFilters,
     loadDeferred,

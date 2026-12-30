@@ -95,6 +95,7 @@ class Database:
                     output_path TEXT NOT NULL DEFAULT '',
                     telegram_message_id INTEGER,
                     telegram_chat_id TEXT NOT NULL DEFAULT '',
+                    publication_status_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     FOREIGN KEY (article_id) REFERENCES articles(id)
                 );
@@ -114,6 +115,10 @@ class Database:
             if "telegram_chat_id" not in cols:
                 conn.execute(
                     "ALTER TABLE posts ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "publication_status_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE posts ADD COLUMN publication_status_json TEXT NOT NULL DEFAULT '{}'"
                 )
             article_cols = {
                 str(r["name"])
@@ -413,6 +418,41 @@ class Database:
                 (int(match["id"]),),
             ).fetchone()
             return dict(row) if row else None
+
+    def update_post_publication_status(
+        self,
+        post_id: int,
+        platform: str,
+        status: str,
+        external_post_id: str = "",
+        error: str = "",
+    ) -> None:
+        """Persist a minimal per-network status without credentials or raw responses."""
+        clean_platform = platform.strip().lower()
+        if not clean_platform:
+            raise ValueError("A plataforma de publicação é obrigatória.")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT publication_status_json FROM posts WHERE id = ?", (int(post_id),)
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                statuses = json.loads(str(row["publication_status_json"] or "{}"))
+            except (TypeError, ValueError):
+                statuses = {}
+            if not isinstance(statuses, dict):
+                statuses = {}
+            statuses[clean_platform] = {
+                "status": status.strip().lower(),
+                "post_id": external_post_id.strip()[:300],
+                "error": error.strip()[:200],
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            conn.execute(
+                "UPDATE posts SET publication_status_json = ? WHERE id = ?",
+                (json.dumps(statuses, ensure_ascii=False, separators=(",", ":")), int(post_id)),
+            )
 
     def update_post_fields(
         self,

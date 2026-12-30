@@ -24,6 +24,7 @@
     <nav class="tabs" role="tablist" aria-label="Seções do painel">
       <button class="tab-btn active" data-tab="painel" role="tab" aria-selected="true">Painel</button>
       <button class="tab-btn" data-tab="chaves" role="tab" aria-selected="false">Chaves (.env)</button>
+      <button class="tab-btn" data-tab="redes" role="tab" aria-selected="false">Redes Sociais</button>
       <button class="tab-btn" data-tab="fontes" role="tab" aria-selected="false">Fontes e Filtros</button>
       <button class="tab-btn" data-tab="decidir" role="tab" aria-selected="false">
         Decidir Depois <span class="tab-count hidden" id="badge-deferred-count">0</span>
@@ -200,17 +201,35 @@
             <div class="test-box"><div class="test-box-head"><strong>Modo Webhook (AWS)</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-set-telegram-webhook">Configurar webhook no Telegram</button></div><div id="result-telegram-webhook" class="test-result muted">Disponível quando TELEGRAM_MODE=webhook e a URL HTTPS estiver configurada.</div></div>
           </div>
 
-          <div class="test-box">
-            <div class="test-box-head">
-              <strong>3. API LinkedIn</strong>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-test-linkedin">Testar LinkedIn</button>
-            </div>
-            <div id="result-test-linkedin" class="test-result muted">Ainda não testado.</div>
-          </div>
+        </div>
+      </article>
+    </section>
 
-          <div class="test-box"><div class="test-box-head"><strong>4. API Bluesky</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-test-bluesky">Testar Bluesky</button></div><div id="result-test-bluesky" class="test-result muted">Ainda não testado.</div></div>
-          <div class="test-box"><div class="test-box-head"><strong>5. API Dev.to</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-test-devto">Testar Dev.to</button></div><div id="result-test-devto" class="test-result muted">Ainda não testado.</div></div>
-          <div class="test-box"><div class="test-box-head"><strong>6. API X</strong><div class="actions-row"><button type="button" class="btn btn-secondary btn-sm" id="btn-connect-x">Conectar X (OAuth 2.0)</button><button type="button" class="btn btn-secondary btn-sm" id="btn-test-x">Testar X</button></div></div><div id="result-test-x" class="test-result muted">Conecte sua conta X com OAuth 2.0 para testar.</div></div>
+    <section id="tab-redes" class="tab-panel" role="tabpanel">
+      <article class="card">
+        <div class="card-head">
+          <div>
+            <h2>Redes Sociais</h2>
+            <p class="muted">Edite credenciais e pause uma rede sem remover sua configuração.</p>
+          </div>
+        </div>
+        <form id="form-social-env" class="env-form" novalidate>
+          <div id="social-env-fields-container" class="env-grid"></div>
+          <div class="actions-row"><button type="submit" class="btn btn-primary">Salvar credenciais sociais</button></div>
+        </form>
+      </article>
+      <article class="card">
+        <h3>Publicação por rede</h3>
+        <p class="muted">Pausar impede novas publicações, sem apagar credenciais.</p>
+        <div id="social-network-controls" class="grid-2"></div>
+      </article>
+      <article class="card">
+        <h3>Testes de conexão</h3>
+        <div class="grid-3">
+          <div class="test-box"><div class="test-box-head"><strong>API LinkedIn</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-test-linkedin">Testar LinkedIn</button></div><div id="result-test-linkedin" class="test-result muted">Ainda não testado.</div></div>
+          <div class="test-box"><div class="test-box-head"><strong>API Bluesky</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-test-bluesky">Testar Bluesky</button></div><div id="result-test-bluesky" class="test-result muted">Ainda não testado.</div></div>
+          <div class="test-box"><div class="test-box-head"><strong>API Dev.to</strong><button type="button" class="btn btn-secondary btn-sm" id="btn-test-devto">Testar Dev.to</button></div><div id="result-test-devto" class="test-result muted">Ainda não testado.</div></div>
+          <div class="test-box"><div class="test-box-head"><strong>API X</strong><div class="actions-row"><button type="button" class="btn btn-secondary btn-sm" id="btn-connect-x">Conectar X (OAuth 2.0)</button><button type="button" class="btn btn-secondary btn-sm" id="btn-test-x">Testar X</button></div></div><div id="result-test-x" class="test-result muted">Conecte sua conta X com OAuth 2.0 para testar.</div></div>
         </div>
       </article>
     </section>
