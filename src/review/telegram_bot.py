@@ -343,9 +343,16 @@ def _handle_callback(
             prior_results = {}
 
         failed: list[str] = []
+        paused: list[str] = []
         for platform in targets:
             previous = prior_results.get(platform)
             if isinstance(previous, dict) and previous.get("status") == "published":
+                continue
+            if db.get_state(f"social_paused_{platform}", "false") == "true":
+                paused.append(platform)
+                db.update_post_publication_status(
+                    int(post_record["id"]), platform, "paused", error="Publicação desativada nesta rede."
+                )
                 continue
             short_social = str(post_record.get("short_social") or "").strip()
             try:
@@ -380,9 +387,11 @@ def _handle_callback(
                 and saved_results[name].get("status") == "published"
             ]
             receipt = "⚠️ Publicação parcial. "
+            if paused:
+                receipt += "Pausado: " + ", ".join(paused) + ". "
             if published_names:
                 receipt += "Publicado: " + ", ".join(published_names) + ". "
-            receipt += "Revise a conexão e tente novamente."
+            receipt += "Retome a rede e tente novamente." if paused else "Revise a conexão e tente novamente."
             _answer_callback(client, token, callback_id, receipt, show_alert=True)
             logger.warning("Publicação parcial do rascunho %s; o arquivo foi mantido para nova tentativa.", filename)
             return
