@@ -108,6 +108,8 @@ def test_lambda_sync_env_from_state_refreshes_allowed_keys_only(monkeypatch, tmp
 
 def test_lambda_worker_records_running_completed_and_sanitized_failure(monkeypatch, tmp_path: Path) -> None:
     module = importlib.import_module("src.lambda_handler")
+    import src.web.app as web_app
+
     monkeypatch.setattr(module, "STATE_DIR", tmp_path)
     monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 1)
     monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
@@ -117,6 +119,7 @@ def test_lambda_worker_records_running_completed_and_sanitized_failure(monkeypat
 
     db = Database(tmp_path / "data" / "newpostdin.db")
     monkeypatch.setattr(module, "Database", lambda: db)
+    monkeypatch.setattr(web_app, "Database", lambda: db)
 
     secret_token = "123456789:AAFakeTelegramSecretTokenXYZ"
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", secret_token)
@@ -138,6 +141,10 @@ def test_lambda_worker_records_running_completed_and_sanitized_failure(monkeypat
     last_error = db.get_state("telegram_pipeline_last_error")
     assert secret_token not in last_error
     assert "RuntimeError" in last_error
+    failed_panel_status = web_app._pipeline_status()
+    assert failed_panel_status["running"] is False
+    assert failed_panel_status["status"] == "error"
+    assert "RuntimeError" in failed_panel_status["last_message"]
 
     monkeypatch.setattr(module, "run_pipeline", lambda **_kwargs: tmp_path / "post.md")
     result = module.handler({"newpostdin_worker": "run_pipeline", "update_id": 42}, None)
@@ -145,6 +152,168 @@ def test_lambda_worker_records_running_completed_and_sanitized_failure(monkeypat
     assert db.get_state("telegram_pipeline_update_42") == "completed"
     assert db.get_state("telegram_pipeline_active") == "completed"
     assert db.get_state("telegram_pipeline_last_error") == ""
+    completed_panel_status = web_app._pipeline_status()
+    assert completed_panel_status["running"] is False
+    assert completed_panel_status["status"] == "success"
+
+
+def test_lambda_worker_runs_rss_draft_and_telegram_review_to_completion(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Exercise the worker's real return shape after simulated RSS/Gemini/Telegram stages."""
+    import src.pipeline as pipeline
+    import src.review.telegram_bot as telegram
+    from src.agent.prompts import RascunhoIA
+    from src.db.job_store import JobStore
+    from src.ingest.rss_fetcher import ExtractedArticle, FeedItem, FeedResult
+    from src.validators.preflight import PreflightResult
+
+    module = importlib.import_module("src.lambda_handler")
+    state_dir = tmp_path / "lambda-state"
+    output_dir = tmp_path / "output"
+    feeds_path = tmp_path / "config" / "feeds.yaml"
+    feeds_path.parent.mkdir(parents=True)
+    feeds_path.write_text(
+        "feeds:\n  - name: TestFeed\n    url: https://feed.example/rss.xml\n    enabled: true\n",
+        encoding="utf-8",
+    )
+    db = Database(tmp_path / "data" / "newpostdin.db")
+    monkeypatch.setattr(module, "STATE_DIR", state_dir)
+    monkeypatch.setattr(module, "Database", lambda: db)
+    monkeypatch.setattr(module, "_try_acquire_state_lock", lambda *_args: 1)
+    monkeypatch.setattr(module, "_assert_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_release_state_lock", lambda *_args: None)
+    monkeypatch.setattr(module, "_sync_from_s3", lambda: None)
+    monkeypatch.setattr(module, "_sync_to_s3", lambda: None)
+
+    title = "Falha crítica corrigida em serviço de infraestrutura"
+    article_url = "https://news.example/critical-fix"
+    feed_result = FeedResult(
+        feed_url="https://feed.example/rss.xml",
+        items=[
+            FeedItem(
+                title=title,
+                url=article_url,
+                summary="Uma correção aborda uma falha crítica em serviço de infraestrutura.",
+                source="TestFeed",
+            )
+        ],
+    )
+    monkeypatch.setattr(pipeline, "run_all_healthchecks", lambda: None)
+    monkeypatch.setattr(pipeline, "Database", lambda: db)
+    monkeypatch.setattr(pipeline, "fetch_feed_with_cache", lambda *_args, **_kwargs: feed_result)
+    original_ingest = pipeline.step_1_ingest
+    monkeypatch.setattr(
+        pipeline,
+        "step_1_ingest",
+        lambda database: original_ingest(database, feeds_path, engagement_fetcher=lambda: []),
+    )
+
+    extracted_urls: list[str] = []
+    extracted = ExtractedArticle(
+        url=article_url,
+        final_url=article_url,
+        dominio="news.example",
+        titulo=title,
+        descricao=feed_result.items[0].summary,
+        texto="A correção trata uma falha crítica e reduz o risco operacional. " * 4,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "step_2_extract",
+        lambda url, **_kwargs: extracted_urls.append(url) or extracted,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "evaluate_article_filter",
+        lambda *_args: types.SimpleNamespace(approved=True, reason="teste"),
+    )
+    generated_urls: list[str] = []
+    draft = RascunhoIA(
+        titulo="Correção crítica de infraestrutura",
+        gancho="Uma correção rápida pode reduzir um risco operacional importante.",
+        corpo="A atualização corrige uma falha crítica e ajuda a limitar o impacto nos serviços.",
+        por_que_funciona="Conecta a correção técnica à continuidade dos serviços.",
+        hashtags=["Infraestrutura"],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "step_3_generate",
+        lambda article, **_kwargs: generated_urls.append(article.final_url) or draft,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "step_4_validate",
+        lambda candidate, **_kwargs: (candidate, [], PreflightResult(liberado=True)),
+    )
+    original_export = pipeline.step_5_export
+    monkeypatch.setattr(
+        pipeline,
+        "step_5_export",
+        lambda database, article_id, candidate, warnings, preflight: original_export(
+            database, article_id, candidate, warnings, preflight, output_dir=output_dir
+        ),
+    )
+
+    telegram_calls: list[dict] = []
+    monkeypatch.setattr(telegram, "_load_telegram_config", lambda: ("fake-token", "owner-chat"))
+
+    def fake_telegram_call(_client, _token, method, payload, timeout_s=15.0):
+        telegram_calls.append({"method": method, "payload": payload, "timeout_s": timeout_s})
+        return {"ok": True, "result": {"message_id": 777}}
+
+    monkeypatch.setattr(telegram, "_tg_call", fake_telegram_call)
+    monkeypatch.setattr(module, "run_pipeline", pipeline.run_pipeline)
+
+    store = JobStore(db.db_path)
+    job_id, created = store.enqueue_remote("aws:501")
+    assert created is True
+
+    result = module.handler(
+        {"newpostdin_worker": "run_pipeline", "update_id": 501, "job_id": job_id}, None
+    )
+
+    assert result == {"ok": True, "completed": True}
+    assert extracted_urls == [article_url]
+    assert generated_urls == [article_url]
+    assert db.get_state("telegram_pipeline_update_501") == "completed"
+    assert db.get_state("telegram_pipeline_active") == "completed"
+    completed_job = store.get_job(job_id)
+    assert completed_job is not None
+    assert completed_job["status"] == "completed"
+    post = db.get_post_by_filename(completed_job["message"])
+    assert post is not None
+    assert post["status"] == "awaiting_telegram"
+    assert post["telegram_message_id"] == 777
+    assert post["telegram_chat_id"] == "owner-chat"
+    assert telegram_calls[0]["method"] == "sendMessage"
+    assert "Uma correção rápida" in telegram_calls[0]["payload"]["text"]
+    assert any(
+        button["callback_data"].startswith("approve_all:")
+        for row in telegram_calls[0]["payload"]["reply_markup"]["inline_keyboard"]
+        for button in row
+    )
+    import src.web.app as web_app
+
+    monkeypatch.setattr(web_app, "Database", lambda: db)
+    panel_status = web_app._pipeline_status()
+    assert panel_status["running"] is False
+    assert panel_status["status"] == "success"
+
+
+def test_dashboard_polls_queued_aws_pipeline_until_terminal_status() -> None:
+    app_js = (Path(__file__).resolve().parents[1] / "src/web/static/app.js").read_text(
+        encoding="utf-8"
+    )
+    banner_update = app_js.split("function updatePipelineBanner", 1)[1].split(
+        "function renderSimulationPreview", 1
+    )[0]
+    poller = app_js.split("function ensurePipelinePolling", 1)[1].split("\n}", 1)[0]
+
+    assert "ensurePipelinePolling(pipeline);" in banner_update
+    assert "if (!pipeline.running || state.pollTimer) return;" in poller
+    assert "pipeline.poll_logs === false ? 5000 : 700" in poller
+    assert "setInterval(pollLogsOnce, intervalMs)" in poller
 
 
 def test_enqueue_uses_region_tracks_queued_busy_and_recovers_stale_state(monkeypatch, tmp_path: Path) -> None:

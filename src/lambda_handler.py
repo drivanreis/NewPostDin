@@ -297,11 +297,18 @@ def handler(event: dict[str, Any], context: Any) -> Any:
                 )
                 raise
             duration_ms = int((time.perf_counter() - started) * 1000)
+            output_name: str | None = None
+            if isinstance(output, Path):
+                output_name = output.name
+            elif isinstance(output, (list, tuple)):
+                output_name = next(
+                    (item.name for item in output if isinstance(item, Path)), None
+                )
             if job_id is not None:
                 job_store.finish(
                     job_id,
                     success=True,
-                    message=output.name if output else "Concluído sem novos artigos.",
+                    message=output_name or "Concluído sem novos artigos.",
                     allow_pending=True,
                 )
             database.set_state(state_key, "completed")
@@ -312,7 +319,7 @@ def handler(event: dict[str, Any], context: Any) -> Any:
                 update_id,
                 job_id,
                 duration_ms,
-                output.name if output else "none",
+                output_name or "none",
             )
             return {"ok": True, "completed": True}
         return _asgi_handler(event, context)
