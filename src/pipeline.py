@@ -338,6 +338,7 @@ def step_5_export(
         status=status,
         preflight_ok=preflight.liberado,
         output_path=str(out_file),
+        short_social=rascunho.short_social,
     )
     db.mark_article_status(article_id, "processed")
     logger.info(
@@ -436,6 +437,8 @@ def run_simulation_preview(feeds_path: Path = FEEDS_PATH) -> dict[str, Any]:
             "gancho": rascunho.gancho,
             "corpo": rascunho.corpo,
             "hashtags": rascunho.hashtags,
+            "short_social": rascunho.short_social,
+            "article_summary": rascunho.article_summary,
             "estilo_avisos": avisos,
             "preflight_liberado": preflight.liberado,
             "preflight_bloqueios": preflight.bloqueios,

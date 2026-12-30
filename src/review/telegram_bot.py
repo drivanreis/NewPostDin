@@ -18,7 +18,10 @@ from dotenv import load_dotenv
 
 from src.agent.healthcheck import install_secret_log_filter
 from src.db.database import Database
-from src.publish.linkedin_client import LinkedInError, publish_post
+from src.publish.base import PublishResult, PublisherError
+from src.publish.bluesky_client import BlueskyPublisher
+from src.publish.linkedin_client import LinkedInError, LinkedInPublisher, publish_post
+from src.publish.x_client import XPublisher
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +139,10 @@ def _send_for_review(
     body = extract_post_body(md_path)
     filename = md_path.name
     file_id = short_file_id(filename)
-    approve_cb = f"approve:{file_id}"
+    approve_all_cb = f"approve_all:{file_id}"
+    approve_linkedin_cb = f"approve_linkedin:{file_id}"
+    approve_bluesky_cb = f"approve_bluesky:{file_id}"
+    approve_x_cb = f"approve_x:{file_id}"
     defer_cb = f"defer:{file_id}"
     reject_cb = f"reject:{file_id}"
 
@@ -168,7 +174,14 @@ def _send_for_review(
         "reply_markup": {
             "inline_keyboard": [
                 [
-                    {"text": "✅ Aprovar e Publicar", "callback_data": approve_cb},
+                    {"text": "✅ Aprovar Tudo", "callback_data": approve_all_cb},
+                    {"text": "💼 Só LinkedIn", "callback_data": approve_linkedin_cb},
+                ],
+                [
+                    {"text": "🦋 Só Bluesky", "callback_data": approve_bluesky_cb},
+                    {"text": "𝕏 Só X", "callback_data": approve_x_cb},
+                ],
+                [
                     {"text": "⏳ Decidir depois", "callback_data": defer_cb},
                 ],
                 [
@@ -240,6 +253,17 @@ def _answer_callback(
     _tg_call(client, token, "answerCallbackQuery", payload)
 
 
+def _publish_to_channel(platform: str, body: str, short_social: str = "") -> PublishResult:
+    """Select a publisher adapter without exposing credentials to the caller."""
+    if platform == "linkedin":
+        return LinkedInPublisher(publish_fn=publish_post).publish(body)
+    if platform == "bluesky":
+        return BlueskyPublisher().publish(short_social or body)
+    if platform == "x":
+        return XPublisher().publish(short_social or body)
+    raise PublisherError(platform, "Canal de publicação não suportado.")
+
+
 def _handle_callback(
     client: httpx.Client,
     token: str,
@@ -264,7 +288,9 @@ def _handle_callback(
         return
 
     action, short_id = data.split(":", 1)
-    if action not in ("approve", "defer", "reject") or not re.fullmatch(r"[0-9a-f]{16}", short_id):
+    if action not in (
+        "approve", "approve_all", "approve_linkedin", "approve_bluesky", "approve_x", "defer", "reject"
+    ) or not re.fullmatch(r"[0-9a-f]{16}", short_id):
         _answer_callback(client, token, callback_id, "Dados inválidos.")
         return
 
@@ -295,28 +321,96 @@ def _handle_callback(
     filename = target_path.name
     body = extract_post_body(target_path)
 
-    if action == "approve":
+    if action in ("approve", "approve_all", "approve_linkedin", "approve_bluesky", "approve_x"):
+        post_record = db.get_post_by_filename(filename)
+        if not post_record:
+            _answer_callback(client, token, callback_id, "Registro do rascunho não encontrado.", show_alert=True)
+            return
+        targets = (
+            ["linkedin", "bluesky", "x"]
+            if action == "approve_all"
+            else ["bluesky"]
+            if action == "approve_bluesky"
+            else ["x"]
+            if action == "approve_x"
+            else ["linkedin"]
+        )
         try:
-            post_id = publish_post(body)
-        except LinkedInError as exc:
-            logger.error("Falha ao publicar %s no LinkedIn: %s", filename, exc)
-            _answer_callback(client, token, callback_id, f"Erro no LinkedIn: {exc}", show_alert=True)
+            prior_results = json.loads(str(post_record.get("publication_status_json") or "{}"))
+        except (TypeError, ValueError):
+            prior_results = {}
+        if not isinstance(prior_results, dict):
+            prior_results = {}
+
+        failed: list[str] = []
+        paused: list[str] = []
+        for platform in targets:
+            previous = prior_results.get(platform)
+            if isinstance(previous, dict) and previous.get("status") == "published":
+                continue
+            if db.get_state(f"social_paused_{platform}", "false") == "true":
+                paused.append(platform)
+                db.update_post_publication_status(
+                    int(post_record["id"]), platform, "paused", error="Publicação desativada nesta rede."
+                )
+                continue
+            short_social = str(post_record.get("short_social") or "").strip()
+            try:
+                result = _publish_to_channel(platform, body, short_social)
+            except (LinkedInError, PublisherError):
+                failed.append(platform)
+                db.update_post_publication_status(
+                    int(post_record["id"]), platform, "failed", error="Falha na publicação; confira a conexão da rede."
+                )
+                logger.warning("Falha ao publicar rascunho %s na rede %s.", filename, platform)
+            else:
+                db.update_post_publication_status(
+                    int(post_record["id"]), platform, "published", external_post_id=result.post_id
+                )
+
+        updated_record = db.get_post_by_filename(filename) or post_record
+        try:
+            saved_results = json.loads(str(updated_record.get("publication_status_json") or "{}"))
+        except (TypeError, ValueError):
+            saved_results = {}
+        if not isinstance(saved_results, dict):
+            saved_results = {}
+        completed = all(
+            isinstance(saved_results.get(platform), dict)
+            and saved_results[platform].get("status") == "published"
+            for platform in targets
+        )
+        if not completed:
+            published_names = [
+                name for name in targets
+                if isinstance(saved_results.get(name), dict)
+                and saved_results[name].get("status") == "published"
+            ]
+            receipt = "⚠️ Publicação parcial. "
+            if paused:
+                receipt += "Pausado: " + ", ".join(paused) + ". "
+            if published_names:
+                receipt += "Publicado: " + ", ".join(published_names) + ". "
+            receipt += "Retome a rede e tente novamente." if paused else "Revise a conexão e tente novamente."
+            _answer_callback(client, token, callback_id, receipt, show_alert=True)
+            logger.warning("Publicação parcial do rascunho %s; o arquivo foi mantido para nova tentativa.", filename)
             return
 
         db.update_status_by_output_filename(filename, article_status="published", post_status="published")
         target_path.unlink(missing_ok=True)
         pending_files.discard(filename)
-
-        _answer_callback(client, token, callback_id, "Publicado no LinkedIn!")
+        if len(targets) == 1:
+            platform = targets[0]
+            post_id = str(saved_results[platform].get("post_id") or "")
+            platform_label = {"linkedin": "LinkedIn", "bluesky": "Bluesky", "x": "X"}[platform]
+            receipt = f"✅ Publicado no {platform_label} ({post_id}): {filename}"
+        else:
+            labels = {"linkedin": "LinkedIn", "bluesky": "Bluesky", "x": "X"}
+            receipt = f"✅ Publicado em {', '.join(labels[name] for name in targets)}: {filename}"
+        _answer_callback(client, token, callback_id, "Publicação concluída.")
         if message_id is not None:
-            _edit_message(
-                client,
-                token,
-                chat_id,
-                int(message_id),
-                f"✅ Publicado no LinkedIn ({post_id}): {filename}",
-            )
-        logger.info("Post %s publicado no LinkedIn (ID=%s) e removido de output/.", filename, post_id)
+            _edit_message(client, token, chat_id, int(message_id), receipt)
+        logger.info("Post %s publicado nos canais solicitados e removido de output/.", filename)
         return
 
     if action == "defer":

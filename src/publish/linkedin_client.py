@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
+
+from src.publish.base import BasePublisher, PublishResult
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 USERINFO_URL = "https://api.linkedin.com/v2/userinfo"
@@ -129,3 +132,19 @@ def publish_post(text: str, access_token: str | None = None) -> str:
     if not post_id:
         raise LinkedInError(502, "LinkedIn retornou HTTP 201 sem header 'x-restli-id'.")
     return post_id
+
+
+class LinkedInPublisher(BasePublisher):
+    """Publisher adapter for the existing LinkedIn REST client."""
+
+    platform = "linkedin"
+
+    def __init__(self, publish_fn: Callable[[str], str] | None = None) -> None:
+        self._publish_fn = publish_fn or publish_post
+
+    def format_content(self, text: str) -> str:
+        return escape_linkedin_commentary(text.strip())
+
+    def publish(self, text: str) -> PublishResult:
+        post_id = self._publish_fn(self.format_content(text))
+        return PublishResult(platform=self.platform, post_id=post_id)

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import time
@@ -54,6 +55,7 @@ from src.web.services import (
     discover_feeds_with_ai,
     discover_telegram_chats,
     get_env_overview,
+    get_social_network_states,
     list_deferred_items,
     list_feeds,
     log_buffer,
@@ -67,6 +69,7 @@ from src.web.services import (
     sanitize_log_message,
     save_editorial_voice,
     save_env_config,
+    set_social_network_paused,
     save_feeds,
     sync_deferred_items,
     test_gemini_connection,
@@ -944,6 +947,10 @@ class EnvUpdateRequest(BaseModel):
     clear_keys: list[str] = Field(default_factory=list)
 
 
+class SocialNetworkPauseRequest(BaseModel):
+    paused: bool
+
+
 class GeminiTestRequest(BaseModel):
     api_key: str | None = None
     model: str | None = None
@@ -1143,6 +1150,19 @@ def update_env(req: EnvUpdateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/social-networks")
+def get_social_networks() -> dict[str, dict[str, bool]]:
+    return get_social_network_states()
+
+
+@app.post("/api/social-networks/{network}/pause")
+def update_social_network_pause(network: str, req: SocialNetworkPauseRequest) -> dict[str, bool]:
+    try:
+        return set_social_network_paused(network, req.paused)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/test/gemini")
