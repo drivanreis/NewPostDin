@@ -26,6 +26,7 @@ def test_lambda_persists_mutations_and_worker_but_not_http_reads(monkeypatch, tm
 
     module.handler({"requestContext": {"http": {"method": "GET"}}}, None)
     module.handler({"requestContext": {"http": {"method": "POST"}}}, None)
+    module.handler({"requestContext": {"http": {"method": "POST"}}, "rawPath": "/login"}, None)
 
     class FakeDatabase:
         def get_state(self, _key: str) -> str:
@@ -38,7 +39,7 @@ def test_lambda_persists_mutations_and_worker_but_not_http_reads(monkeypatch, tm
     monkeypatch.setattr(module, "run_pipeline", lambda **_kwargs: None)
     module.handler({"newpostdin_worker": "run_pipeline", "update_id": 7}, None)
 
-    assert uploads == ["sync", "sync"]
+    assert uploads == ["sync", "sync", "sync"]
 
 
 def test_lambda_returns_busy_for_http_and_retries_busy_worker(monkeypatch, tmp_path: Path) -> None:

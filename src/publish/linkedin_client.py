@@ -25,9 +25,16 @@ class LinkedInError(RuntimeError):
         self.status_code = status_code
 
 
+def _default_env_path() -> Path:
+    state_dir = (os.getenv("NEWPOSTDIN_STATE_DIR") or "").strip()
+    return Path(state_dir) / ".env" if state_dir else PROJECT_ROOT / ".env"
+
+
 def _resolve_token(access_token: str | None = None) -> str:
     if not access_token:
-        load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=False)
+        env_path = _default_env_path()
+        if env_path.is_file():
+            load_dotenv(dotenv_path=env_path, override=False)
     token = (access_token or os.getenv("LINKEDIN_ACCESS_TOKEN", "")).strip()
     if not token:
         raise LinkedInError(

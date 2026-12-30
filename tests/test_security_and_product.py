@@ -74,30 +74,26 @@ def test_telegram_webhook_auth_mode_and_request_news(monkeypatch) -> None:
         assert accepted.json()["pipeline"]["running"] is True
 
 
-def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
+def test_admin_bootstrap_abre_cadastro_sem_criar_sessao(monkeypatch) -> None:
+    import src.web.app as web_app
+
     monkeypatch.setenv("APP_REQUIRE_AUTH", "1")
-    monkeypatch.setenv("APP_ADMIN_USERNAME", "owner")
-    monkeypatch.setenv("APP_ADMIN_PASSWORD", "a-long-test-password-123")
     monkeypatch.setenv("APP_SESSION_SECRET", "session-secret-for-tests-at-least-32-chars")
+    monkeypatch.setattr(web_app, "_auth_owner", lambda: None)
 
     with TestClient(app, follow_redirects=False) as auth_client:
         assert auth_client.get("/").status_code == 303
         assert auth_client.get("/login").status_code == 200
         assert auth_client.get("/api/health").status_code == 401
 
-        bad_login = auth_client.post("/login", data={"username": "owner", "password": "wrong"})
+        bad_login = auth_client.post("/login", data={"username": "wrong", "password": "wrong"})
         assert bad_login.status_code == 401
 
-        good_login = auth_client.post(
-            "/login",
-            data={"username": "owner", "password": "a-long-test-password-123"},
-        )
-        assert good_login.status_code == 303
-        assert "newpostdin_session" in good_login.cookies
-        assert auth_client.get("/api/health").status_code == 200
-
-        logged_out = auth_client.post("/logout")
-        assert logged_out.status_code == 303
+        bootstrap = auth_client.post("/login", data={"username": "Admin", "password": "Admin"})
+        assert bootstrap.status_code == 303
+        assert bootstrap.headers["location"] == "/register"
+        assert "newpostdin_bootstrap" in bootstrap.cookies
+        assert "newpostdin_session" not in bootstrap.cookies
         assert auth_client.get("/api/health").status_code == 401
 
 
@@ -132,6 +128,14 @@ def test_api_gateway_host_and_origin_are_allowed_only_for_us_east_1(monkeypatch)
         "/api/logs/clear",
         headers={"Host": gateway_host, "Origin": f"https://{gateway_host}"},
     )
+    allowed_opaque_form_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": "null", "Sec-Fetch-Site": "same-origin"},
+    )
+    disallowed_opaque_form_origin = client.post(
+        "/api/logs/clear",
+        headers={"Host": gateway_host, "Origin": "null", "Sec-Fetch-Site": "cross-site"},
+    )
     disallowed_origin = client.post(
         "/api/logs/clear",
         headers={"Host": gateway_host, "Origin": "https://attacker.execute-api.us-east-1.amazonaws.com"},
@@ -140,7 +144,31 @@ def test_api_gateway_host_and_origin_are_allowed_only_for_us_east_1(monkeypatch)
     assert allowed.status_code == 200
     assert disallowed_region.status_code == 403
     assert allowed_origin.status_code != 403
+    assert allowed_opaque_form_origin.status_code != 403
+    assert disallowed_opaque_form_origin.status_code == 403
     assert disallowed_origin.status_code == 403
+
+
+def test_browser_auth_origin_error_uses_branded_html_page(monkeypatch) -> None:
+    monkeypatch.delenv("APP_ALLOWED_ORIGINS", raising=False)
+    gateway_host = "abc123.execute-api.us-east-1.amazonaws.com"
+
+    response = TestClient(app).post(
+        "/login",
+        data={"username": "Admin", "password": "Admin"},
+        headers={
+            "Host": gateway_host,
+            "Origin": "https://other.example",
+            "Accept": "text/html,application/xhtml+xml",
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("text/html")
+    assert "Origem não autorizada" in response.text
+    assert "NewPostDin" in response.text
+    assert "application/json" not in response.headers["content-type"]
+    assert response.headers["x-frame-options"] == "DENY"
 
 
 def test_telegram_webhook_url_is_derived_from_validated_api_gateway_host(monkeypatch) -> None:

@@ -15,11 +15,14 @@ os.environ.setdefault("NEWPOSTDIN_STATE_DIR", "/tmp/newpostdin")
 
 import boto3
 from botocore.exceptions import ClientError
+from dotenv import dotenv_values
 from mangum import Mangum
 
+from src.agent.healthcheck import install_secret_log_filter, sanitize_secrets
 from src.db.database import Database
 from src.pipeline import run_pipeline
 from src.web.app import app
+from src.web.services import _ENV_KEY_SET
 
 STATE_DIR = Path(os.environ["NEWPOSTDIN_STATE_DIR"])
 STATE_BUCKET = os.getenv("NEWPOSTDIN_STATE_BUCKET", "").strip()
@@ -112,6 +115,23 @@ def _clear_state_dir() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def _sync_env_from_state() -> None:
+    """Sincroniza apenas chaves permitidas do `.env` restaurado do S3 para `os.environ`."""
+    env_path = STATE_DIR / ".env"
+    if not env_path.is_file():
+        return
+    values = dotenv_values(env_path)
+    for key in _ENV_KEY_SET:
+        if key not in values:
+            continue
+        raw = values.get(key)
+        clean = "" if raw is None else str(raw).strip()
+        if clean:
+            os.environ[key] = clean
+        else:
+            os.environ.pop(key, None)
+
+
 def _sync_from_s3() -> None:
     client = _s3_client()
     _clear_state_dir()
@@ -139,6 +159,7 @@ def _sync_from_s3() -> None:
             shutil.copy2(source, target)
     (STATE_DIR / "data").mkdir(parents=True, exist_ok=True)
     (STATE_DIR / "output").mkdir(parents=True, exist_ok=True)
+    _sync_env_from_state()
 
 
 def _sync_to_s3() -> None:
@@ -179,11 +200,18 @@ def _sync_to_s3() -> None:
 
 def handler(event: dict[str, Any], context: Any) -> Any:
     """Restaura o estado S3, atende HTTP ou executa um job e persiste o estado."""
+    install_secret_log_filter()
     is_worker = event.get("newpostdin_worker") == "run_pipeline"
     request_context = event.get("requestContext") or {}
     http = request_context.get("http") or {}
     method = str(http.get("method") or event.get("httpMethod") or "").upper()
     path = str(event.get("rawPath") or event.get("path") or "")
+    # Static assets do not read or mutate the persisted application snapshot.
+    # Serving them outside the state lock lets the browser load its JavaScript
+    # and styles while another invocation is handling a stateful request.
+    if not is_worker and method in {"GET", "HEAD"} and path.startswith("/static/"):
+        return _asgi_handler(event, context)
+
     owner = str(getattr(context, "aws_request_id", "") or uuid.uuid4().hex)
     lease_seconds = 960  # Lambda timeout is 900s; the lease outlives any running invocation.
     lock_version = _try_acquire_state_lock(owner, lease_seconds)
@@ -204,16 +232,46 @@ def handler(event: dict[str, Any], context: Any) -> Any:
             database = Database()
             state_key = f"telegram_pipeline_update_{update_id}"
             if database.get_state(state_key).strip() == "completed":
+                _logger.info("Worker update_id=%s já concluído; ignorando duplicata.", update_id)
                 return {"ok": True, "duplicate": True}
-            run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
+            started = time.perf_counter()
+            database.set_state(state_key, "running")
+            database.set_state("telegram_pipeline_active", f"running:{update_id}")
+            database.set_state("telegram_pipeline_active_at", str(int(time.time())))
+            database.set_state("telegram_pipeline_last_error", "")
+            _logger.info("Worker iniciado: update_id=%s state_dir=%s", update_id, STATE_DIR)
+            try:
+                output = run_pipeline(dry_run=False, wait_review=False, send_telegram=True)
+            except Exception as exc:
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                error_summary = sanitize_secrets(f"{exc.__class__.__name__}: {exc}")[:300]
+                database.set_state(state_key, "failed")
+                database.set_state("telegram_pipeline_active", "failed")
+                database.set_state("telegram_pipeline_last_error", error_summary)
+                _logger.error(
+                    "Worker falhou: update_id=%s duration_ms=%d erro=%s",
+                    update_id,
+                    duration_ms,
+                    error_summary,
+                )
+                raise
+            duration_ms = int((time.perf_counter() - started) * 1000)
             database.set_state(state_key, "completed")
+            database.set_state("telegram_pipeline_active", "completed")
+            database.set_state("telegram_pipeline_last_error", "")
+            _logger.info(
+                "Worker concluído: update_id=%s duration_ms=%d output=%s",
+                update_id,
+                duration_ms,
+                output.name if output else "none",
+            )
             return {"ok": True, "completed": True}
         return _asgi_handler(event, context)
     finally:
         try:
             if is_worker or (
                 method in {"POST", "PUT", "PATCH", "DELETE"}
-                and path not in {"/login", "/logout"}
+                and path != "/logout"
             ):
                 _assert_state_lock(owner, lock_version, lease_seconds)
                 _sync_to_s3()

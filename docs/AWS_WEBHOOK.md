@@ -2,12 +2,12 @@
 
 ## Arquitetura
 
-- API Gateway HTTP API fornece HTTPS para o painel FastAPI e para `POST /telegram/webhook`.
+- API Gateway HTTP API fornece HTTPS para as rotas HTTP normais do painel FastAPI e para `POST /telegram/webhook`.
 - Uma Lambda Python 3.12 (`x86_64`) executa o FastAPI com Mangum. Em `TELEGRAM_MODE=webhook`, o polling e a reconciliação inicial não iniciam.
 - `/telegram/webhook` exige o header `X-Telegram-Bot-Api-Secret-Token` e só processa updates do chat configurado.
 - Solicitações do Telegram e do painel chamam a mesma Lambda em modo assíncrono para executar o pipeline fora do prazo de 30 segundos da HTTP API.
-- Uma tabela DynamoDB on-demand mantém um único item de lock com owner, contador monotônico e lease; o item nunca é apagado, preservando o fencing token. Todas as invocações (inclusive GET) adquirem o lock antes de ler S3, e mutations/workers validam o owner e a versão antes de publicar estado. Um lease de 960 s excede o timeout máximo de 900 s da função.
-- Enquanto outra invocação mantém o lock, chamadas HTTP recebem `503` com `Retry-After`; uma invocação assíncrona do worker lança erro para ativar o retry do Lambda. Isso preserva integridade, mas uma execução longa pode deixar painel e webhook ocupados por até 900 s.
+- Uma tabela DynamoDB on-demand mantém um único item de lock com owner, contador monotônico e lease; o item nunca é apagado, preservando o fencing token. Requisições com estado adquirem o lock antes de ler S3, e mutations/workers validam o owner e a versão antes de publicar estado. Arquivos em `/static/` não dependem do snapshot e passam sem lock. Um lease de 960 s excede o timeout máximo de 900 s da função.
+- O navegador carrega os dados do painel em sequência para respeitar o lock do snapshot SQLite/S3. Arquivos estáticos são servidos sem adquirir esse lock. Durante uma gravação de estado, chamadas HTTP concorrentes ainda podem receber `503` com `Retry-After`; o worker assíncrono pede retry à Lambda se não conseguir adquirir o lock.
 - A Lambda sincroniza SQLite, configuração, `.env` e rascunhos com o prefixo privado `newpostdin/state/` no bucket S3. No runtime Lambda, SQLite usa journal mode `DELETE`; o snapshot faz checkpoint e não envia arquivos `-wal`/`-shm`. O bucket usa SSE-S3 e bloqueio de acesso público.
 - Não há concorrência reservada porque a cota regional confirmada é 10; configurar concorrência reservada requer manter 100 execuções sem reserva. O lock serializa todo acesso ao snapshot, com indisponibilidade temporária de HTTP durante operações de até 900 segundos.
 - O painel exige uma sessão administrativa assinada quando `APP_REQUIRE_AUTH=1`. A sessão expira em 12 horas.
@@ -42,7 +42,7 @@ Não grave os valores desses segredos no repositório. As credenciais Gemini, Te
 
 1. Abra `ApiEndpoint` na saída do stack e entre com a credencial administrativa.
 2. Na aba **Chaves (.env)**, configure Gemini, token e chat do Telegram e LinkedIn.
-3. Use **Configurar webhook no Telegram**. O backend chama `setWebhook` com a URL HTTPS do stack, `secret_token` e os updates `message` e `callback_query`.
+3. Use **Configurar webhook no Telegram**. O backend chama `setWebhook` com a URL HTTPS do stack e registra no menu do bot o comando `/solicitar_news`, que enfileira o mesmo pipeline real do botão **Executar Modo Real**. O webhook recebe mensagens e callbacks do Telegram; o painel continua usando as rotas HTTP normais da API.
 4. Envie `/solicitar_news` ao bot; aprove ou rejeite o rascunho recebido.
 
 ## GitHub Pages
@@ -53,6 +53,6 @@ Estado verificado em 2026-12-22: a stack `NewPostDin-v2` está `CREATE_COMPLETE`
 
 ## Limites
 
-- O armazenamento S3 mantém uma cópia serializada dos dados locais para este monólito de usuário único. O lock DynamoDB evita leituras/gravações concorrentes de snapshots; operações concorrentes recebem `503` e precisam ser repetidas depois que o estado estiver livre. A fila assíncrona do Lambda tenta novamente erros do worker; recuperação após o limite de retry pode depender do próximo evento. Esse desenho não substitui o modelo multiusuário com DynamoDB previsto para a V3.
+- O armazenamento S3 mantém uma cópia serializada dos dados locais para este monólito de usuário único. O lock DynamoDB evita leituras/gravações concorrentes de snapshots; durante a execução do worker, as rotas que dependem do estado ainda podem receber `503` até o snapshot ser liberado. A fila assíncrona do Lambda tenta novamente erros do worker; recuperação após o limite de retry pode depender do próximo evento. Esse desenho não substitui o modelo multiusuário com DynamoDB previsto para a V3.
 - O login atual protege o painel com uma conta administrativa. RBAC e segregação de usuários/financeiro continuam na issue #12.
-- O painel e o webhook compartilham o mesmo endpoint HTTPS público; as rotas do painel exigem sessão, enquanto o webhook exige o segredo do Telegram.
+- O painel e o webhook compartilham o mesmo endpoint HTTPS público; as rotas do painel exigem sessão, enquanto o webhook exige o segredo do Telegram. O webhook substitui a consulta periódica `getUpdates`; ele não é o transporte das demais funções do painel.

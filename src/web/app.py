@@ -45,6 +45,7 @@ from src.review.telegram_bot import (
     process_telegram_webhook_update,
     reconcile_telegram_messages,
     send_telegram_auth_code,
+    send_telegram_message,
 )
 from src.web.services import (
     ENV_PATH,
@@ -83,6 +84,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 attach_web_log_handler()
 _listener_logger = logging.getLogger("src.web.telegram_listener")
+_security_logger = logging.getLogger("src.web.security")
 
 
 async def _telegram_polling_loop(stop_event: asyncio.Event) -> None:
@@ -266,6 +268,21 @@ def _valid_admin_session(request: Request) -> bool:
     return hmac.compare_digest(supplied_signature, expected)
 
 
+_PIPELINE_STALE_SECONDS = 960
+
+
+class _PipelineEnqueueError(RuntimeError):
+    """Erro ao enfileirar o worker assíncrono na AWS Lambda."""
+
+
+def _is_active_pipeline_stale(database: Database, now: int | None = None) -> bool:
+    raw_ts = database.get_state("telegram_pipeline_active_at").strip()
+    if not raw_ts or not raw_ts.isdigit():
+        return False
+    current = int(time.time()) if now is None else now
+    return (current - int(raw_ts)) > _PIPELINE_STALE_SECONDS
+
+
 def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
     function_name = (os.getenv("AWS_LAMBDA_FUNCTION_NAME") or "").strip()
     if not function_name:
@@ -273,20 +290,94 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 
     database = Database()
     state_key = f"telegram_pipeline_update_{update_id}"
-    if database.get_state(state_key).strip():
-        return {"running": True, "status": "queued", "duplicate": True}
+    update_state = database.get_state(state_key).strip()
+    if update_state in {"queued", "running", "completed"}:
+        return {
+            "running": update_state in {"queued", "running"},
+            "status": "queued" if update_state in {"queued", "running"} else "success",
+            "duplicate": True,
+            "last_message": "Esta solicitação já foi registrada.",
+        }
+
+    active_state = database.get_state("telegram_pipeline_active").strip()
+    if active_state.startswith(("queued:", "running:")):
+        if _is_active_pipeline_stale(database):
+            _listener_logger.warning(
+                "Estado anterior %r expirou (>%ds); liberando para nova execução (update_id=%s).",
+                active_state,
+                _PIPELINE_STALE_SECONDS,
+                update_id,
+            )
+            database.set_state("telegram_pipeline_active", "failed")
+            database.set_state(
+                "telegram_pipeline_last_error",
+                "Execução anterior expirou sem confirmação de término.",
+            )
+        else:
+            return {
+                "running": True,
+                "status": "busy",
+                "last_message": "Já existe uma execução em andamento na AWS.",
+            }
 
     import boto3
 
-    response = boto3.client("lambda").invoke(
-        FunctionName=function_name,
-        InvocationType="Event",
-        Payload=json.dumps({"newpostdin_worker": "run_pipeline", "update_id": update_id}).encode("utf-8"),
-    )
-    if int(response.get("StatusCode", 0)) != 202:
-        raise RuntimeError("AWS Lambda nÃ£o aceitou a tarefa do pipeline.")
+    region_name = (os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "").strip() or None
+    started = time.perf_counter()
     database.set_state(state_key, "queued")
-    return {"running": True, "status": "queued", "update_id": update_id}
+    database.set_state("telegram_pipeline_active", f"queued:{update_id}")
+    database.set_state("telegram_pipeline_active_at", str(int(time.time())))
+    database.set_state("telegram_pipeline_last_error", "")
+    try:
+        client = boto3.client("lambda", region_name=region_name) if region_name else boto3.client("lambda")
+        response = client.invoke(
+            FunctionName=function_name,
+            InvocationType="Event",
+            Payload=json.dumps({"newpostdin_worker": "run_pipeline", "update_id": update_id}).encode("utf-8"),
+        )
+        status_code = int(response.get("StatusCode", 0))
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        if status_code != 202:
+            raise _PipelineEnqueueError(
+                f"Lambda recusou a tarefa do pipeline (HTTP {status_code})."
+            )
+        _listener_logger.info(
+            "Pipeline enfileirado na Lambda (function=%s, region=%s, update_id=%s, status=%d, duration_ms=%d).",
+            function_name,
+            region_name or "default",
+            update_id,
+            status_code,
+            duration_ms,
+        )
+    except Exception as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        err_code = ""
+        response_meta = getattr(exc, "response", None)
+        if isinstance(response_meta, dict):
+            err_code = str((response_meta.get("Error") or {}).get("Code") or "")
+        detail_parts = [exc.__class__.__name__]
+        if err_code:
+            detail_parts.append(err_code)
+        detail = sanitize_log_message(f"{'/'.join(detail_parts)}: {exc}")[:300]
+        database.set_state(state_key, "failed")
+        database.set_state("telegram_pipeline_active", "failed")
+        database.set_state("telegram_pipeline_last_error", detail)
+        _listener_logger.error(
+            "Falha em lambda:InvokeFunction (function=%s, region=%s, update_id=%s, duration_ms=%d): %s",
+            function_name,
+            region_name or "default",
+            update_id,
+            duration_ms,
+            detail,
+        )
+        raise _PipelineEnqueueError(f"Não foi possível enfileirar a execução na AWS: {detail}") from exc
+    return {
+        "running": True,
+        "status": "queued",
+        "update_id": update_id,
+        "last_message": "Execução enfileirada na AWS. O Telegram receberá o rascunho quando o processamento terminar.",
+        "poll_logs": False,
+    }
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -665,7 +756,24 @@ async def telegram_webhook_endpoint(request: Request) -> dict[str, Any]:
     try:
         result = await asyncio.to_thread(process_telegram_webhook_update, update, OUTPUT_DIR)
         if result.get("type") == "request_news":
-            result["pipeline"] = _enqueue_telegram_pipeline(int(update["update_id"]))
+            try:
+                pipeline = await asyncio.to_thread(_enqueue_telegram_pipeline, int(update["update_id"]))
+            except Exception as exc:
+                _listener_logger.error("Falha ao enfileirar pedido Telegram (%s).", exc.__class__.__name__)
+                pipeline = {"running": False, "status": "failed"}
+                receipt = "Não consegui iniciar a execução agora. Tente novamente mais tarde."
+            else:
+                if pipeline.get("duplicate"):
+                    receipt = "Esta solicitação já foi registrada."
+                elif pipeline.get("status") == "busy":
+                    receipt = "Já existe uma execução em andamento. Tente novamente quando ela terminar."
+                else:
+                    receipt = "Solicitação recebida. O Modo Real foi enfileirado em segundo plano."
+            result["pipeline"] = pipeline
+            try:
+                await asyncio.to_thread(send_telegram_message, receipt)
+            except Exception as exc:
+                _listener_logger.error("Falha ao enviar recibo Telegram (%s).", exc.__class__.__name__)
         return result
     except Exception as exc:
         _listener_logger.exception("Falha ao processar update do webhook Telegram.")
@@ -703,13 +811,40 @@ def _is_api_gateway_host(host: str) -> bool:
     return re.fullmatch(r"[a-z0-9]+\.execute-api\.us-east-1\.amazonaws\.com", host) is not None
 
 
+def _security_error_response(
+    request: Request,
+    detail: str,
+    *,
+    title: str = "Acesso não autorizado",
+    status_code: int = 403,
+) -> Any:
+    accept = (request.headers.get("accept") or "").lower()
+    if "text/html" in accept and not request.url.path.startswith("/api/"):
+        safe_title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        safe_detail = detail.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        content = f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" type="image/jpeg" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>{safe_title} — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/login" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i aria-hidden="true"></i>Proteção ativa</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PAINEL EDITORIAL</p><h1>Não foi possível validar esta solicitação</h1><p>O acesso foi bloqueado por uma verificação de segurança. Abra o login do NewPostDin e tente novamente.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>{safe_title}</h2><p class="card-intro">{safe_detail}</p><a class="primary-button" href="/login">Voltar ao login</a><p class="auth-footnote">Se o problema continuar, atualize a página de login e tente novamente.</p></section></main></body></html>"""
+        response = HTMLResponse(content, status_code=status_code)
+    else:
+        response = JSONResponse(status_code=status_code, content={"detail": detail})
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+    )
+    return response
+
+
 @app.middleware("http")
 async def _local_security_middleware(request: Request, call_next: Any) -> Any:
     """Bloqueia DNS rebinding, CSRF cross-origin e injeta headers defensivos."""
     host_header = (request.headers.get("host") or "").strip().lower()
     configured_hosts = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_HOSTS") or "").split(",") if item.strip()}
     if host_header and host_header not in _ALLOWED_HOSTS | configured_hosts and not _is_api_gateway_host(host_header):
-        return JSONResponse(status_code=403, content={"detail": "Host não autorizado."})
+        _security_logger.warning("Blocked request with untrusted Host: host=%r path=%r", host_header, request.url.path)
+        return _security_error_response(request, "O endereço usado não foi reconhecido como um endereço autorizado.")
 
     public_auth_paths = {
         "/login",
@@ -734,8 +869,28 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
         origin = (request.headers.get("origin") or "").strip().lower()
         configured_origins = {item.strip().lower() for item in (os.getenv("APP_ALLOWED_ORIGINS") or "").split(",") if item.strip()}
         api_gateway_origin = _is_api_gateway_host(host_header) and origin == f"https://{host_header}"
-        if origin and origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_origin:
-            return JSONResponse(status_code=403, content={"detail": "Origem não autorizada."})
+        # API Gateway can deliver same-origin HTML form submissions with an
+        # opaque Origin value. Accept that value only when Fetch Metadata still
+        # confirms a same-origin browser request to the validated gateway host.
+        opaque_gateway_form_origin = (
+            _is_api_gateway_host(host_header)
+            and origin == "null"
+            and sec_fetch == "same-origin"
+        )
+        if origin and origin not in _ALLOWED_ORIGINS | configured_origins and not (api_gateway_origin or opaque_gateway_form_origin):
+            _security_logger.warning(
+                "Blocked cross-origin request: method=%s path=%r host=%r origin=%r fetch_site=%r",
+                request.method,
+                request.url.path,
+                host_header,
+                origin,
+                sec_fetch,
+            )
+            return _security_error_response(
+                request,
+                "A origem desta solicitação não corresponde ao endereço autorizado do NewPostDin.",
+                title="Origem não autorizada",
+            )
 
         referer = (request.headers.get("referer") or "").strip()
         if referer:
@@ -743,7 +898,18 @@ async def _local_security_middleware(request: Request, call_next: Any) -> Any:
             ref_origin = f"{parsed_ref.scheme.lower()}://{parsed_ref.netloc.lower()}"
             api_gateway_referer = _is_api_gateway_host(host_header) and ref_origin == f"https://{host_header}"
             if ref_origin not in _ALLOWED_ORIGINS | configured_origins and not api_gateway_referer:
-                return JSONResponse(status_code=403, content={"detail": "Referer não autorizado."})
+                _security_logger.warning(
+                    "Blocked request with untrusted Referer: method=%s path=%r host=%r referer_origin=%r",
+                    request.method,
+                    request.url.path,
+                    host_header,
+                    ref_origin,
+                )
+                return _security_error_response(
+                    request,
+                    "A página que enviou esta solicitação não corresponde ao endereço autorizado do NewPostDin.",
+                    title="Referência não autorizada",
+                )
 
         content_length = request.headers.get("content-length")
         if content_length and content_length.isdigit() and int(content_length) > 0:
@@ -870,13 +1036,49 @@ def health() -> dict[str, Any]:
     }
 
 
+def _pipeline_status() -> dict[str, Any]:
+    status = pipeline_manager.get_state()
+    database = Database()
+    persisted = database.get_state("telegram_pipeline_active").strip()
+    if persisted.startswith(("queued:", "running:")):
+        if _is_active_pipeline_stale(database):
+            return {
+                "running": False,
+                "status": "error",
+                "last_message": "A execução anterior na AWS expirou sem confirmar término. Você pode tentar novamente.",
+                "poll_logs": False,
+            }
+        is_queued = persisted.startswith("queued:")
+        return {
+            "running": True,
+            "status": "queued" if is_queued else "running",
+            "last_message": (
+                "Execução enfileirada na AWS. Aguardando processamento em segundo plano."
+                if is_queued
+                else "Execução em andamento na AWS."
+            ),
+            "poll_logs": False,
+        }
+    if persisted == "completed":
+        return {"running": False, "status": "success", "last_message": "Execução concluída na AWS."}
+    if persisted == "failed":
+        last_error = sanitize_log_message(database.get_state("telegram_pipeline_last_error").strip())
+        msg = (
+            f"A última execução na AWS falhou: {last_error}"
+            if last_error
+            else "A última execução na AWS falhou."
+        )
+        return {"running": False, "status": "error", "last_message": msg}
+    return status
+
+
 @app.get("/api/dashboard")
 def dashboard() -> dict[str, Any]:
     db = Database()
     env_data = get_env_overview()
     configured_map = {f["key"]: f["configured"] for f in env_data["fields"]}
     return {
-        "pipeline": pipeline_manager.get_state(),
+        "pipeline": _pipeline_status(),
         "stats": db.get_stats(),
         "posts": db.list_posts(limit=40),
         "articles": db.list_articles(limit=40),
@@ -896,7 +1098,7 @@ def get_logs(since: int = Query(default=0, ge=0)) -> dict[str, Any]:
     entries = log_buffer.since(since)
     return {
         "entries": [entry.model_dump() for entry in entries],
-        "pipeline": pipeline_manager.get_state(),
+        "pipeline": _pipeline_status(),
     }
 
 
@@ -914,6 +1116,8 @@ async def run_pipeline_endpoint(req: PipelineRunRequest) -> dict[str, Any]:
             return await asyncio.to_thread(pipeline_manager.run_simulation)
         state = _enqueue_telegram_pipeline(uuid.uuid4().int)
         return {"ok": True, "mode": "real", "pipeline": state}
+    except _PipelineEnqueueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
