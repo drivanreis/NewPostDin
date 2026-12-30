@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src.db.database import Database
@@ -42,25 +43,30 @@ def test_social_pause_api_returns_only_flags(tmp_path: Path, monkeypatch) -> Non
     assert set(post_response.json()) == {"paused"}
 
 
-def test_paused_linkedin_callback_does_not_publish_or_remove_draft(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("network", ["linkedin", "bluesky", "x"])
+def test_paused_network_callback_does_not_publish_or_remove_draft(
+    network: str, tmp_path: Path, monkeypatch
 ) -> None:
     import src.review.telegram_bot as telegram
 
     db = Database(tmp_path / "callback-social.db")
     output_dir = tmp_path / "output"
     output_dir.mkdir()
-    markdown = output_dir / "20261230-paused.md"
+    markdown = output_dir / f"20261230-paused-{network}.md"
     markdown.write_text("# Paused\n\n---\n\nRascunho de teste.", encoding="utf-8")
-    db.upsert_article("https://example.test/paused", "Paused", source="Test")
+    db.upsert_article(f"https://example.test/paused-{network}", "Paused", source="Test")
     article = db.get_next_pending_article()
     assert article is not None
     post_id = db.save_post(
         article["id"], "Paused", "Hook", "Rascunho de teste.", "awaiting_telegram", True, str(markdown)
     )
     db.mark_article_status(article["id"], "processed")
-    set_social_network_paused("linkedin", True, db)
-    monkeypatch.setattr(telegram, "publish_post", lambda body: (_ for _ in ()).throw(AssertionError("must not publish")))
+    set_social_network_paused(network, True, db)
+    monkeypatch.setattr(
+        telegram,
+        "_publish_to_channel",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("must not publish")),
+    )
     callbacks: list[dict] = []
     monkeypatch.setattr(
         telegram,
@@ -69,13 +75,14 @@ def test_paused_linkedin_callback_does_not_publish_or_remove_draft(
         or {"ok": True, "result": {}},
     )
 
+    action = "approve" if network == "linkedin" else f"approve_{network}"
     telegram._handle_callback(
         None,
         "fake-token",
         "owner-chat",
         {
             "id": "pause-callback",
-            "data": f"approve:{telegram.short_file_id(markdown.name)}",
+            "data": f"{action}:{telegram.short_file_id(markdown.name)}",
             "message": {"message_id": 11, "chat": {"id": "owner-chat"}},
         },
         output_dir,
@@ -86,7 +93,7 @@ def test_paused_linkedin_callback_does_not_publish_or_remove_draft(
     post = db.get_post(post_id)
     assert post is not None
     assert post["status"] == "awaiting_telegram"
-    assert json.loads(post["publication_status_json"])["linkedin"]["status"] == "paused"
+    assert json.loads(post["publication_status_json"])[network]["status"] == "paused"
     assert markdown.is_file()
     assert any("pausado" in item.get("text", "").lower() for item in callbacks)
 

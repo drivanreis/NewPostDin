@@ -128,6 +128,8 @@ function updatePipelineBanner(pipeline) {
       banner.appendChild(btn);
     }
   }
+
+  ensurePipelinePolling(pipeline);
 }
 
 function renderSimulationPreview(res) {
@@ -282,6 +284,14 @@ async function pollLogsOnce() {
 function startLogPolling() {
   if (state.pollTimer) return;
   state.pollTimer = setInterval(pollLogsOnce, 700);
+}
+
+function ensurePipelinePolling(pipeline) {
+  if (!pipeline.running || state.pollTimer) return;
+  // Lambda does not expose its process-local log buffer. Poll its persisted
+  // status less often while the worker holds the state lock.
+  const intervalMs = pipeline.poll_logs === false ? 5000 : 700;
+  state.pollTimer = setInterval(pollLogsOnce, intervalMs);
 }
 
 document.getElementById("btn-run-sim").addEventListener("click", async () => {
