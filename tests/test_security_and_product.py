@@ -75,10 +75,8 @@ def test_telegram_webhook_auth_mode_and_request_news(monkeypatch) -> None:
         assert accepted.json()["pipeline"]["running"] is True
 
 
-def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
+def test_bootstrap_login_nao_autentica_no_painel(monkeypatch) -> None:
     monkeypatch.setenv("APP_REQUIRE_AUTH", "1")
-    monkeypatch.setenv("APP_ADMIN_USERNAME", "owner")
-    monkeypatch.setenv("APP_ADMIN_PASSWORD", "a-long-test-password-123")
     monkeypatch.setenv("APP_SESSION_SECRET", "session-secret-for-tests-at-least-32-chars")
 
     with TestClient(app, follow_redirects=False) as auth_client:
@@ -89,16 +87,13 @@ def test_admin_login_protege_painel_e_api(monkeypatch) -> None:
         bad_login = auth_client.post("/login", data={"username": "owner", "password": "wrong"})
         assert bad_login.status_code == 401
 
-        good_login = auth_client.post(
-            "/login",
-            data={"username": "owner", "password": "a-long-test-password-123"},
+        bootstrap = auth_client.post(
+            "/login", data={"username": "Admin", "password": "Admin"}
         )
-        assert good_login.status_code == 303
-        assert "newpostdin_session" in good_login.cookies
-        assert auth_client.get("/api/health").status_code == 200
-
-        logged_out = auth_client.post("/logout")
-        assert logged_out.status_code == 303
+        assert bootstrap.status_code == 303
+        assert bootstrap.headers["location"] == "/register"
+        assert "newpostdin_bootstrap" in bootstrap.cookies
+        assert "newpostdin_session" not in bootstrap.cookies
         assert auth_client.get("/api/health").status_code == 401
 
 
