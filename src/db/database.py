@@ -95,6 +95,8 @@ class Database:
                     output_path TEXT NOT NULL DEFAULT '',
                     telegram_message_id INTEGER,
                     telegram_chat_id TEXT NOT NULL DEFAULT '',
+                    short_social TEXT NOT NULL DEFAULT '',
+                    publication_status_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     FOREIGN KEY (article_id) REFERENCES articles(id)
                 );
@@ -114,6 +116,12 @@ class Database:
             if "telegram_chat_id" not in cols:
                 conn.execute(
                     "ALTER TABLE posts ADD COLUMN telegram_chat_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "short_social" not in cols:
+                conn.execute("ALTER TABLE posts ADD COLUMN short_social TEXT NOT NULL DEFAULT ''")
+            if "publication_status_json" not in cols:
+                conn.execute(
+                    "ALTER TABLE posts ADD COLUMN publication_status_json TEXT NOT NULL DEFAULT '{}'"
                 )
             article_cols = {
                 str(r["name"])
@@ -303,17 +311,59 @@ class Database:
         status: str,
         preflight_ok: bool,
         output_path: str,
+        short_social: str = "",
     ) -> int:
         """Registra o rascunho gerado e retorna o ID criado."""
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO posts (article_id, titulo, gancho, corpo, status, preflight_ok, output_path)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO posts (
+                    article_id, titulo, gancho, corpo, status, preflight_ok, output_path, short_social
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (article_id, titulo, gancho, corpo, status, 1 if preflight_ok else 0, output_path),
+                (
+                    article_id, titulo, gancho, corpo, status,
+                    1 if preflight_ok else 0, output_path, short_social.strip(),
+                ),
             )
             return int(cur.lastrowid)
+
+    def update_post_publication_status(
+        self,
+        post_id: int,
+        platform: str,
+        status: str,
+        external_post_id: str = "",
+        error: str = "",
+    ) -> None:
+        """Persist a minimal per-network receipt without storing credentials or response bodies."""
+        clean_platform = platform.strip().lower()
+        if not clean_platform:
+            raise ValueError("A plataforma de publicação é obrigatória.")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT publication_status_json FROM posts WHERE id = ?",
+                (int(post_id),),
+            ).fetchone()
+            if row is None:
+                return
+            try:
+                results = json.loads(str(row["publication_status_json"] or "{}"))
+            except (TypeError, ValueError):
+                results = {}
+            if not isinstance(results, dict):
+                results = {}
+            results[clean_platform] = {
+                "status": status.strip().lower(),
+                "post_id": external_post_id.strip()[:300],
+                "error": error.strip()[:200],
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            conn.execute(
+                "UPDATE posts SET publication_status_json = ? WHERE id = ?",
+                (json.dumps(results, ensure_ascii=False, separators=(",", ":")), int(post_id)),
+            )
 
     @staticmethod
     def _find_post_by_filename(conn: sqlite3.Connection, filename: str) -> sqlite3.Row | None:
