@@ -177,6 +177,29 @@ _PLACEHOLDER_MARKERS = (
     "placeholder",
 )
 
+SOCIAL_NETWORKS = ("linkedin", "bluesky", "devto", "x")
+
+
+def get_social_network_states(db: Database | None = None) -> dict[str, dict[str, bool]]:
+    """Return persisted pause flags without exposing any credential values."""
+    database = db or Database()
+    return {
+        network: {"paused": database.get_state(f"social_paused_{network}", "false") == "true"}
+        for network in SOCIAL_NETWORKS
+    }
+
+
+def set_social_network_paused(
+    network: str, paused: bool, db: Database | None = None
+) -> dict[str, bool]:
+    """Persist the pause state for one supported publication network."""
+    clean_network = network.strip().lower()
+    if clean_network not in SOCIAL_NETWORKS:
+        raise ValueError("Rede social inválida.")
+    database = db or Database()
+    database.set_state(f"social_paused_{clean_network}", "true" if paused else "false")
+    return {"paused": bool(paused)}
+
 
 def mask_secret(value: str) -> str:
     """Mascara um segredo preservando no máximo os 6 primeiros e 4 últimos caracteres."""
@@ -547,6 +570,11 @@ def _valid_x_access_token(env_path: Path) -> str:
         "X_OAUTH_TOKEN_EXPIRES_AT": str(int(time.time()) + int(tokens.get("expires_in") or 7200)),
     }, env_path)
     return access_token
+
+
+def get_x_access_token(env_path: Path = ENV_PATH) -> str:
+    """Return a valid OAuth 2.0 access token, refreshing it when required."""
+    return _valid_x_access_token(env_path)
 
 
 def _resolve_effective_value(key: str, override: str | None, env_path: Path = ENV_PATH) -> str:
@@ -1291,6 +1319,8 @@ def publish_deferred_item(
     post = database.get_post(post_id)
     if not post or post.get("status") != "deferred":
         raise FileNotFoundError(f"Rascunho #{post_id} não está disponível em Decidir Depois.")
+    if database.get_state("social_paused_linkedin", "false") == "true":
+        raise ValueError("LinkedIn está pausado. Retome a rede antes de publicar este rascunho.")
 
     if content is not None:
         update_deferred_item(post_id, content=content, titulo=titulo, db=database, output_dir=output_dir)
