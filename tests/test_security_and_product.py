@@ -568,9 +568,10 @@ def test_telegram_approve_all_persists_each_channel_and_retries_only_failure(
 
     tg_mod._handle_callback(None, "fake", "owner-chat", callback, out_dir, db, {md.name})
     status = json.loads(db.get_post(post_id)["publication_status_json"])
-    assert calls == ["linkedin", "bluesky"]
+    assert calls == ["linkedin", "bluesky", "x"]
     assert status["linkedin"]["status"] == "published"
     assert status["bluesky"]["status"] == "failed"
+    assert status["x"]["status"] == "published"
     assert md.exists()
     assert any("Publicação parcial" in item.get("text", "") for item in answers)
 
@@ -581,6 +582,7 @@ def test_telegram_approve_all_persists_each_channel_and_retries_only_failure(
     status = json.loads(db.get_post(post_id)["publication_status_json"])
     assert calls == ["bluesky"]
     assert status["bluesky"]["status"] == "published"
+    assert status["x"]["status"] == "published"
     assert not md.exists()
 
     monkeypatch.setattr(tg_mod, "_load_telegram_config", lambda: ("123456:fake", "8030083340"))
@@ -817,6 +819,8 @@ def test_telegram_review_card_shows_viral_score(tmp_path: Path, monkeypatch) -> 
 
     assert message_id == 123
     assert calls[0]["text"].startswith("📊 Relevância: 76.5/100 • HN 60 pontos, 12 comentários")
+    buttons = calls[0]["reply_markup"]["inline_keyboard"]
+    assert any(button["callback_data"].startswith("approve_x:") for row in buttons for button in row)
 
 
 def test_review_pending_posts_sends_top_n_by_score(tmp_path: Path, monkeypatch) -> None:

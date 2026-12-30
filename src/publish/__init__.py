@@ -2,6 +2,7 @@
 
 from .base import BasePublisher, PublishResult, PublisherError
 from .bluesky_client import BlueskyPublisher
+from .x_client import XPublisher, sanitize_x_content
 from .linkedin_client import (
     LinkedInPublisher,
     LinkedInError,
@@ -15,6 +16,7 @@ __all__ = [
     "BasePublisher",
     "BlueskyPublisher",
     "LinkedInPublisher",
+    "XPublisher",
     "PublishResult",
     "PublisherError",
     "LinkedInError",
@@ -22,4 +24,5 @@ __all__ = [
     "get_person_urn",
     "get_userinfo",
     "publish_post",
+    "sanitize_x_content",
 ]
