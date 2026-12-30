@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import sqlite3
 import sys
 import time
 import types
@@ -192,6 +193,50 @@ def test_enqueue_uses_region_tracks_queued_busy_and_recovers_stale_state(monkeyp
     recovered = web_app._enqueue_telegram_pipeline(103)
     assert recovered["status"] == "queued"
     assert recovered["update_id"] == 103
+
+
+def test_database_closes_sqlite_connection_after_context(tmp_path: Path, monkeypatch) -> None:
+    import src.db.database as database_module
+
+    db = Database(tmp_path / "connection-close.db")
+    original_connect = sqlite3.connect
+    tracked: list[dict[str, bool]] = []
+
+    class TrackedConnection:
+        def __init__(self, connection: sqlite3.Connection) -> None:
+            self.connection = connection
+            self.state = {"closed": False}
+            tracked.append(self.state)
+
+        @property
+        def row_factory(self):
+            return self.connection.row_factory
+
+        @row_factory.setter
+        def row_factory(self, value):
+            self.connection.row_factory = value
+
+        def execute(self, *args, **kwargs):
+            return self.connection.execute(*args, **kwargs)
+
+        def commit(self) -> None:
+            self.connection.commit()
+
+        def rollback(self) -> None:
+            self.connection.rollback()
+
+        def close(self) -> None:
+            self.state["closed"] = True
+            self.connection.close()
+
+    monkeypatch.setattr(
+        database_module.sqlite3,
+        "connect",
+        lambda *args, **kwargs: TrackedConnection(original_connect(*args, **kwargs)),
+    )
+
+    assert db.get_state("missing", "fallback") == "fallback"
+    assert tracked == [{"closed": True}]
 
 
 def test_enqueue_access_denied_marks_failed_and_returns_502(monkeypatch, tmp_path: Path) -> None:
