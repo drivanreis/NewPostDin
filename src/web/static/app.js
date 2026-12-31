@@ -149,7 +149,7 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==================== NAVEGAÇÃO POR ABAS ==================== */
-document.querySelectorAll(".tab-btn").forEach((btn) => {
+document.querySelectorAll(".tab-btn, .integration-shortcut").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;
     document.querySelectorAll(".tab-btn").forEach((b) => {

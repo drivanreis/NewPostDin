@@ -372,6 +372,22 @@ def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() ->
     assert ".btn:focus-visible" in css
 
 
+def test_resumo_de_integracoes_no_painel_tem_atalhos_de_configuracao() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    panel = html.split('<section id="tab-painel"', 1)[1].split("</section>", 1)[0]
+    assert 'aria-label="Configurações de integrações"' in panel
+    for name in ("Gemini", "Telegram", "LinkedIn", "Bluesky", "Dev.to", "X"):
+        assert f">{name}</span>" in panel
+    assert panel.count('data-tab="chaves"') == 2
+    assert panel.count('data-tab="redes"') == 4
+    assert 'querySelectorAll(".tab-btn, .integration-shortcut")' in app_js
+    assert ".integration-shortcuts" in css
+    assert "@media (max-width: 620px)" in css
+
+
 def test_modo_simulacao_zero_efeitos_colaterais(tmp_path: Path, monkeypatch) -> None:
     import src.pipeline as pipeline_mod
     from src.ingest.rss_fetcher import FeedItem, FeedResult
