@@ -57,3 +57,18 @@ docker compose up --build
 ```
 
 O Compose inicia um único processo FastAPI em `http://127.0.0.1:8000`; o listener do Telegram é iniciado pelo ciclo de vida da própria aplicação. A porta fica limitada ao loopback e os diretórios `config/`, `data/` e `output/` persistem no host. O arquivo `.env` fica fora da imagem e é lido pelo Compose em runtime. Mantenha uma única réplica para evitar múltiplos listeners de polling do Telegram.
+
+## Testes automatizados
+
+Na raiz do repositório, execute a suíte com `python -m pytest -q`. Os testes usam provedores simulados e não publicam em redes reais.
+
+Para executar com estado isolado, o diretório apontado por `NEWPOSTDIN_STATE_DIR` precisa conter os arquivos de configuração usados pelos testes. Em particular, os testes de geração de rascunho precisam de `config/editorial_voz.md`; um estado novo sem esse arquivo deve produzir `FileNotFoundError` até que a configuração editorial seja instalada. Prepare uma cópia temporária sem alterar o arquivo do repositório:
+
+```bash
+STATE_DIR="$(mktemp -d)"
+mkdir -p "$STATE_DIR/config"
+cp config/editorial_voz.md "$STATE_DIR/config/editorial_voz.md"
+NEWPOSTDIN_STATE_DIR="$STATE_DIR" python -m pytest -q
+```
+
+Os testes `test_pipeline_dry_run_e_filtros` e `test_modo_simulacao_zero_efeitos_colaterais` leem essa configuração. Com estado temporário sem a cópia, ambos devem falhar pela ausência do arquivo; com a preparação acima, ambos devem passar.
