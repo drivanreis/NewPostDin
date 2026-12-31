@@ -79,6 +79,44 @@ def test_configure_telegram_webhook_registra_comando_solicitar_news(monkeypatch)
     assert calls[1][1]["scope"] == {"type": "chat", "chat_id": "42"}
 
 
+def test_panel_and_telegram_call_the_same_real_mode_enqueue_service(monkeypatch) -> None:
+    import src.web.app as web_app
+
+    monkeypatch.setenv("APP_REQUIRE_AUTH", "0")
+    monkeypatch.setenv("TELEGRAM_MODE", "webhook")
+    monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET", "webhook-secret-for-shared-service-test")
+    update_ids: list[int] = []
+    receipts: list[str] = []
+
+    def fake_enqueue(update_id: int) -> dict:
+        update_ids.append(update_id)
+        return {"running": True, "status": "queued", "last_message": "queued"}
+
+    monkeypatch.setattr(web_app, "_enqueue_telegram_pipeline", fake_enqueue)
+    monkeypatch.setattr(
+        web_app,
+        "process_telegram_webhook_update",
+        lambda _update, _output_dir: {"ok": True, "type": "request_news"},
+    )
+    monkeypatch.setattr(web_app, "send_telegram_message", receipts.append)
+
+    with TestClient(web_app.app) as client:
+        panel = client.post("/api/pipeline/run", json={"mode": "real"})
+        telegram = client.post(
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "webhook-secret-for-shared-service-test"},
+            json={"update_id": 801, "message": {}},
+        )
+
+    assert panel.status_code == 200
+    assert panel.json()["pipeline"]["status"] == "queued"
+    assert telegram.status_code == 200
+    assert telegram.json()["pipeline"]["status"] == "queued"
+    assert len(update_ids) == 2
+    assert update_ids[1] == 801
+    assert "enfileirado" in receipts[0].lower()
+
+
 def test_webhook_recibos_enfileirado_duplicado_ocupado_e_falha(monkeypatch, tmp_path: Path) -> None:
     import src.web.app as web_app
     from src.db.database import Database
@@ -132,6 +170,7 @@ def test_webhook_recibos_enfileirado_duplicado_ocupado_e_falha(monkeypatch, tmp_
         assert r_queued.status_code == 200
         assert r_queued.json()["pipeline"]["status"] == "queued"
         assert len(invocations) == 1
+        assert invocations[0]["InvocationType"] == "Event"
         assert json.loads(invocations[0]["Payload"]) == {"newpostdin_worker": "run_pipeline", "update_id": 11}
         assert "enfileirado" in receipts[-1].lower()
 
