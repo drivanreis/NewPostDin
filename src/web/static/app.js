@@ -614,9 +614,22 @@ document.getElementById("form-social-env").addEventListener("submit", (e) => sav
 
 const SOCIAL_LABELS = { linkedin: "LinkedIn", bluesky: "Bluesky", devto: "Dev.to", x: "X" };
 
+function setIntegrationPauseState(network, paused) {
+  const status = document.getElementById(`integration-status-${network}`);
+  if (!status) return;
+  const known = typeof paused === "boolean";
+  status.textContent = known ? (paused ? "Pausado" : "Ativo") : "Estado desconhecido";
+  status.classList.toggle("is-paused", known && paused);
+  status.classList.toggle("is-active", known && !paused);
+  status.classList.toggle("is-unknown", !known);
+}
+
 async function loadSocialNetworkControls() {
   try {
     const states = await apiJson("/api/social-networks");
+    for (const network of ["linkedin", "bluesky", "x"]) {
+      setIntegrationPauseState(network, states?.[network]?.paused);
+    }
     const container = document.getElementById("social-network-controls");
     container.innerHTML = "";
     for (const [network, label] of Object.entries(SOCIAL_LABELS)) {
@@ -639,6 +652,7 @@ async function loadSocialNetworkControls() {
           });
           toggle.checked = res.paused;
           detail.textContent = res.paused ? "Publicações bloqueadas" : "Publicação habilitada";
+          setIntegrationPauseState(network, res.paused);
           showToast(`${label}: ${res.paused ? "pausado" : "retomado"}.`, "ok");
         } catch (err) {
           toggle.checked = !toggle.checked;

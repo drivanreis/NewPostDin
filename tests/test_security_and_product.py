@@ -383,7 +383,14 @@ def test_resumo_de_integracoes_no_painel_tem_atalhos_de_configuracao() -> None:
         assert f">{name}</span>" in panel
     assert panel.count('data-tab="chaves"') == 2
     assert panel.count('data-tab="redes"') == 4
+    for network in ("linkedin", "bluesky", "x"):
+        assert f'id="integration-status-{network}"' in panel
+        assert 'class="integration-state is-unknown"' in panel
     assert 'querySelectorAll(".tab-btn, .integration-shortcut")' in app_js
+    assert 'typeof paused === "boolean"' in app_js
+    assert '"Estado desconhecido"' in app_js
+    assert 'setIntegrationPauseState(network, states?.[network]?.paused)' in app_js
+    assert 'setIntegrationPauseState(network, res.paused)' in app_js
     assert ".integration-shortcuts" in css
     assert "@media (max-width: 620px)" in css
 

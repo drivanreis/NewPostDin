@@ -210,6 +210,24 @@ code {
   font-size: 0.78rem;
 }
 
+.integration-state {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.integration-state.is-paused {
+  color: var(--warning);
+}
+
+.integration-state.is-active {
+  color: var(--success);
+}
+
+.integration-state.is-unknown {
+  color: var(--muted);
+}
+
 @media (max-width: 620px) {
   .integration-shortcuts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
