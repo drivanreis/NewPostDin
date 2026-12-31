@@ -741,6 +741,10 @@ function updateTelegramTestIndicator(result) {
   updateIntegrationTestIndicator("telegram", result);
 }
 
+function updateDevtoTestIndicator(result) {
+  updateIntegrationTestIndicator("devto", result);
+}
+
 async function runSingleApiTest(service) {
   const endpoints = {
     gemini: "/api/test/gemini",
@@ -792,12 +796,14 @@ async function runSingleApiTest(service) {
     }
     if (service === "gemini") updateGeminiTestIndicator(res);
     if (service === "telegram") updateTelegramTestIndicator(res);
+    if (service === "devto") updateDevtoTestIndicator(res);
     await pollLogsOnce();
     return res;
   } catch (err) {
     if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
     if (service === "gemini") updateGeminiTestIndicator(null);
     if (service === "telegram") updateTelegramTestIndicator(null);
+    if (service === "devto") updateDevtoTestIndicator(null);
     return { ok: false };
   } finally {
     if (testBtn) testBtn.disabled = false;
