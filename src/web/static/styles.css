@@ -224,6 +224,14 @@ code {
   color: var(--success);
 }
 
+.integration-state.is-success {
+  color: var(--success);
+}
+
+.integration-state.is-error {
+  color: var(--danger);
+}
+
 .integration-state.is-unknown {
   color: var(--muted);
 }

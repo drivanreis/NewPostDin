@@ -715,6 +715,24 @@ async function discoverTelegramChat() {
   }
 }
 
+function integrationTestIndicatorStatus(result) {
+  if (!result || typeof result.ok !== "boolean") {
+    return { label: "Não verificado", className: "is-unknown" };
+  }
+  return result.ok
+    ? { label: "Teste aprovado", className: "is-success" }
+    : { label: "Falha no teste", className: "is-error" };
+}
+
+function updateGeminiTestIndicator(result) {
+  const indicator = document.getElementById("integration-status-gemini");
+  if (!indicator) return;
+  const status = integrationTestIndicatorStatus(result);
+  indicator.textContent = status.label;
+  indicator.classList.remove("is-unknown", "is-success", "is-error");
+  indicator.classList.add(status.className);
+}
+
 async function runSingleApiTest(service) {
   const endpoints = {
     gemini: "/api/test/gemini",
@@ -764,10 +782,12 @@ async function runSingleApiTest(service) {
       p.textContent = res.details || "";
       resultBox.append(badge, p);
     }
+    if (service === "gemini") updateGeminiTestIndicator(res);
     await pollLogsOnce();
     return res;
   } catch (err) {
     if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
+    if (service === "gemini") updateGeminiTestIndicator(null);
     return { ok: false };
   } finally {
     if (testBtn) testBtn.disabled = false;
