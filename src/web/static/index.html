@@ -35,6 +35,7 @@
 
   <main class="container">
     <div id="toast-area" class="toast-area" aria-live="polite"></div>
+    <div id="action-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></div>
 
     <!-- ABA 1: PAINEL -->
     <section id="tab-painel" class="tab-panel active" role="tabpanel">
@@ -357,7 +358,7 @@
             <button type="button" id="btn-sync-deferred" class="btn btn-secondary btn-sm">Sincronizar órfãos de output/</button>
           </div>
         </div>
-        <div id="deferred-list" class="deferred-list">
+        <div id="deferred-list" class="deferred-list" tabindex="-1">
           <div class="muted">Carregando rascunhos pendentes...</div>
         </div>
       </article>
@@ -388,6 +389,20 @@
       </article>
     </section>
   </main>
+
+  <div id="confirm-modal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description" aria-hidden="true">
+    <div class="modal-backdrop" id="confirm-backdrop"></div>
+    <section class="modal-dialog confirm-dialog">
+      <div class="modal-head">
+        <h3 id="confirm-title">Confirmar ação</h3>
+      </div>
+      <p id="confirm-description" class="confirm-description"></p>
+      <div class="actions-row confirm-actions">
+        <button type="button" id="confirm-cancel" class="btn btn-secondary">Cancelar</button>
+        <button type="button" id="confirm-accept" class="btn btn-danger">Confirmar</button>
+      </div>
+    </section>
+  </div>
 
   <!-- MODAL DE VISUALIZAÇÃO DE RASCUNHO -->
   <div id="post-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">

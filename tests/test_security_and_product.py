@@ -352,6 +352,26 @@ def test_layout_painel_limpo_e_5_abas() -> None:
         assert tab_label in html
 
 
+def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'role="alertdialog" aria-modal="true" aria-labelledby="confirm-title"' in html
+    assert 'id="confirm-cancel" class="btn btn-secondary">Cancelar</button>' in html
+    assert 'id="confirm-accept" class="btn btn-danger">Confirmar</button>' in html
+    assert 'id="action-status" class="sr-only" role="status" aria-live="polite"' in html
+    assert app_js.count("const confirmed = await confirmDestructiveAction({") == 3
+    assert app_js.count("await runButtonAction(") == 3
+    assert 'event.key === "Escape"' in app_js
+    assert 'event.key !== "Tab"' in app_js
+    assert "trigger.focus()" in app_js
+    assert 'button.setAttribute("aria-busy", "true")' in app_js
+    assert 'button.removeAttribute("aria-busy")' in app_js
+    assert ".button-spinner" in css
+    assert ".btn:focus-visible" in css
+
+
 def test_modo_simulacao_zero_efeitos_colaterais(tmp_path: Path, monkeypatch) -> None:
     import src.pipeline as pipeline_mod
     from src.ingest.rss_fetcher import FeedItem, FeedResult

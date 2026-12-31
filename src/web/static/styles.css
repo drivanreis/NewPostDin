@@ -269,6 +269,11 @@ code {
   transition: background 0.15s, opacity 0.15s;
 }
 
+.btn:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
@@ -308,6 +313,47 @@ code {
   background: var(--danger-bg);
   border-color: rgba(239, 68, 68, 0.35);
   color: var(--danger);
+}
+
+.btn[aria-busy="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: progress;
+}
+
+.button-spinner {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: 0 0 1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: button-spin 0.75s linear infinite;
+}
+
+@keyframes button-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button-spinner {
+    animation: none;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .btn-sm {
@@ -787,6 +833,21 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.confirm-dialog {
+  width: min(480px, 100%);
+  max-height: none;
+}
+
+.confirm-description {
+  margin: 0;
+  color: var(--text);
+}
+
+.confirm-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
 }
 
 .modal-head {
