@@ -724,13 +724,21 @@ function integrationTestIndicatorStatus(result) {
     : { label: "Falha no teste", className: "is-error" };
 }
 
-function updateGeminiTestIndicator(result) {
-  const indicator = document.getElementById("integration-status-gemini");
+function updateIntegrationTestIndicator(service, result) {
+  const indicator = document.getElementById(`integration-status-${service}`);
   if (!indicator) return;
   const status = integrationTestIndicatorStatus(result);
   indicator.textContent = status.label;
   indicator.classList.remove("is-unknown", "is-success", "is-error");
   indicator.classList.add(status.className);
+}
+
+function updateGeminiTestIndicator(result) {
+  updateIntegrationTestIndicator("gemini", result);
+}
+
+function updateTelegramTestIndicator(result) {
+  updateIntegrationTestIndicator("telegram", result);
 }
 
 async function runSingleApiTest(service) {
@@ -783,11 +791,13 @@ async function runSingleApiTest(service) {
       resultBox.append(badge, p);
     }
     if (service === "gemini") updateGeminiTestIndicator(res);
+    if (service === "telegram") updateTelegramTestIndicator(res);
     await pollLogsOnce();
     return res;
   } catch (err) {
     if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
     if (service === "gemini") updateGeminiTestIndicator(null);
+    if (service === "telegram") updateTelegramTestIndicator(null);
     return { ok: false };
   } finally {
     if (testBtn) testBtn.disabled = false;
