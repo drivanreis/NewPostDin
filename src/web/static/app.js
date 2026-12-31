@@ -39,6 +39,92 @@ function showToast(message, kind = "ok") {
   setTimeout(() => el.remove(), 4500);
 }
 
+function confirmDestructiveAction({ title, description, confirmLabel, trigger = document.activeElement }) {
+  const modal = document.getElementById("confirm-modal");
+  const titleNode = document.getElementById("confirm-title");
+  const descriptionNode = document.getElementById("confirm-description");
+  const cancelButton = document.getElementById("confirm-cancel");
+  const confirmButton = document.getElementById("confirm-accept");
+
+  titleNode.textContent = title;
+  descriptionNode.textContent = description;
+  confirmButton.textContent = confirmLabel;
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+
+  return new Promise((resolve) => {
+    const finish = (confirmed) => {
+      modal.classList.add("hidden");
+      modal.setAttribute("aria-hidden", "true");
+      modal.removeEventListener("keydown", handleKeydown);
+      cancelButton.removeEventListener("click", handleCancel);
+      confirmButton.removeEventListener("click", handleConfirm);
+      document.getElementById("confirm-backdrop").removeEventListener("click", handleCancel);
+      if (trigger?.isConnected) trigger.focus();
+      resolve(confirmed);
+    };
+    const handleCancel = () => finish(false);
+    const handleConfirm = () => finish(true);
+    const handleKeydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const focusControls = [cancelButton, confirmButton];
+      if (!focusControls.includes(document.activeElement)) {
+        event.preventDefault();
+        cancelButton.focus();
+      } else if (event.shiftKey && document.activeElement === cancelButton) {
+        event.preventDefault();
+        confirmButton.focus();
+      } else if (!event.shiftKey && document.activeElement === confirmButton) {
+        event.preventDefault();
+        cancelButton.focus();
+      }
+    };
+
+    cancelButton.addEventListener("click", handleCancel);
+    confirmButton.addEventListener("click", handleConfirm);
+    document.getElementById("confirm-backdrop").addEventListener("click", handleCancel);
+    modal.addEventListener("keydown", handleKeydown);
+    cancelButton.focus();
+  });
+}
+
+async function runButtonAction(button, loadingLabel, action, relatedButtons = [], focusFallback = null) {
+  if (!button || button.disabled || button.getAttribute("aria-busy") === "true") return;
+
+  const controls = [...new Set([button, ...relatedButtons].filter(Boolean))];
+  const disabledBefore = controls.map((control) => control.disabled);
+  const originalMarkup = button.innerHTML;
+  const status = document.getElementById("action-status");
+  const spinner = document.createElement("span");
+  spinner.className = "button-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  const label = document.createElement("span");
+  label.textContent = loadingLabel;
+
+  controls.forEach((control) => { control.disabled = true; });
+  button.setAttribute("aria-busy", "true");
+  button.replaceChildren(spinner, label);
+  status.textContent = loadingLabel;
+  status.focus();
+
+  try {
+    return await action();
+  } finally {
+    button.innerHTML = originalMarkup;
+    button.removeAttribute("aria-busy");
+    controls.forEach((control, index) => { control.disabled = disabledBefore[index]; });
+    status.textContent = "";
+    const restoreFocus = button.isConnected ? button : focusFallback;
+    if (document.activeElement === status && restoreFocus?.isConnected) restoreFocus.focus();
+  }
+}
+
 async function apiJson(url, options = {}) {
   const opts = {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
@@ -991,17 +1077,28 @@ document.getElementById("btn-save-filters").addEventListener("click", async () =
 });
 
 document.getElementById("btn-reset-filters").addEventListener("click", async () => {
-  try {
-    const res = await apiJson("/api/filters/reset", { method: "POST" });
-    state.whitelist = res.whitelist || [];
-    state.blacklist = res.blacklist || [];
-    renderFilterChips("whitelist");
-    renderFilterChips("blacklist");
-    scheduleSimulation();
-    showToast("Filtros restaurados para o padrão.", "ok");
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+  const button = document.getElementById("btn-reset-filters");
+  const confirmed = await confirmDestructiveAction({
+    title: "Restaurar filtros padrão?",
+    description: "Os termos atuais da whitelist e da blacklist serão substituídos pelos valores padrão.",
+    confirmLabel: "Restaurar filtros",
+    trigger: button,
+  });
+  if (!confirmed) return;
+
+  await runButtonAction(button, "Restaurando filtros...", async () => {
+    try {
+      const res = await apiJson("/api/filters/reset", { method: "POST" });
+      state.whitelist = res.whitelist || [];
+      state.blacklist = res.blacklist || [];
+      renderFilterChips("whitelist");
+      renderFilterChips("blacklist");
+      scheduleSimulation();
+      showToast("Filtros restaurados para o padrão.", "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }, [document.getElementById("btn-save-filters")]);
 });
 
 async function loadFilters() {
@@ -1181,21 +1278,28 @@ function renderDeferred() {
     });
 
     rejBtn.addEventListener("click", async () => {
-      setBusy(true);
-      try {
-        await apiJson(`/api/deferred/${item.id}/reject`, {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
-        await loadDeferred();
-        await loadDashboard();
-        await pollLogsOnce();
-        showToast(`Rascunho #${item.id} excluído.`, "ok");
-      } catch (err) {
-        showToast(err.message, "err");
-      } finally {
-        setBusy(false);
-      }
+      const confirmed = await confirmDestructiveAction({
+        title: "Reprovar e excluir rascunho?",
+        description: `O rascunho #${item.id} será reprovado e removido de output/. Esta ação não pode ser desfeita.`,
+        confirmLabel: "Reprovar e excluir",
+        trigger: rejBtn,
+      });
+      if (!confirmed) return;
+
+      await runButtonAction(rejBtn, "Excluindo rascunho...", async () => {
+        try {
+          await apiJson(`/api/deferred/${item.id}/reject`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          await loadDeferred();
+          await loadDashboard();
+          await pollLogsOnce();
+          showToast(`Rascunho #${item.id} excluído.`, "ok");
+        } catch (err) {
+          showToast(err.message, "err");
+        }
+      }, [saveBtn, pubBtn], wrap);
     });
 
     actions.append(saveBtn, pubBtn, rejBtn);
@@ -1273,14 +1377,25 @@ document.getElementById("btn-save-editorial").addEventListener("click", async ()
 });
 
 document.getElementById("btn-reset-editorial").addEventListener("click", async () => {
-  try {
-    const res = await apiJson("/api/editorial/reset", { method: "POST" });
-    document.getElementById("editorial-textarea").value = res.content;
-    updateEditorialMetrics();
-    showToast("Tom editorial restaurado para o padrão.", "ok");
-  } catch (err) {
-    showToast(err.message, "err");
-  }
+  const button = document.getElementById("btn-reset-editorial");
+  const confirmed = await confirmDestructiveAction({
+    title: "Restaurar tom editorial padrão?",
+    description: "O texto editorial atual será substituído pelo guia padrão.",
+    confirmLabel: "Restaurar tom editorial",
+    trigger: button,
+  });
+  if (!confirmed) return;
+
+  await runButtonAction(button, "Restaurando tom...", async () => {
+    try {
+      const res = await apiJson("/api/editorial/reset", { method: "POST" });
+      document.getElementById("editorial-textarea").value = res.content;
+      updateEditorialMetrics();
+      showToast("Tom editorial restaurado para o padrão.", "ok");
+    } catch (err) {
+      showToast(err.message, "err");
+    }
+  }, [document.getElementById("btn-save-editorial")]);
 });
 
 /* ==================== INICIALIZAÇÃO ==================== */
