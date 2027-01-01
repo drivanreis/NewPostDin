@@ -68,3 +68,25 @@ Constraints for each level:
 - MUST flag best practices and explain trade-offs
 - MUST still execute the user’s choice if they disagree with a suggestion
 <!-- END AWS Agent Toolkit rules -->
+# AGENTS.md - NewPostDin
+
+## Estrutura do projeto
+Use os módulos em `src/`; os caminhos antigos sob `app/` não existem neste checkout.
+
+- `src/web/app.py`: aplicação FastAPI, rotas HTTP e integração da interface web.
+- `src/web/services.py`: serviços usados pelas rotas para configuração, feeds, integrações e operações editoriais.
+- `src/web/static/`: HTML, JavaScript, CSS e recursos estáticos do painel.
+- `src/pipeline.py`: orquestração do pipeline editorial.
+- `src/agent/healthcheck.py` e `src/agent/prompts.py`: verificações de integrações e construção de prompts.
+- `src/db/database.py` e `src/db/job_store.py`: persistência SQLite de dados e fila de jobs.
+- `src/ingest/`: ingestão e normalização de feeds, filtros e ranking.
+- `src/review/telegram_bot.py`: revisão e interação com Telegram.
+- `src/publish/linkedin_client.py`: cliente de publicação no LinkedIn.
+- `src/validators/`: validações de estilo e preflight de posts.
+- `src/lambda_handler.py`: adaptador AWS Lambda.
+
+## Regras do projeto
+1. Não sobrescreva nem resete `config/editorial_voz.md`, `config/feeds.yaml` ou `config/filters.yaml`; podem conter ajustes locais.
+2. Não exponha chaves ou tokens no código, logs ou arquivos versionados. Use `.env` local ou variáveis de ambiente conforme o fluxo existente.
+3. Trabalhe em uma branch e um PR por issue. Antes de começar, verifique PRs abertos que alterem os mesmos arquivos.
+4. Evite PRs concorrentes que editem os mesmos arquivos centrais, especialmente `src/web/app.py` e `src/web/services.py`; coordene a alteração compartilhada na branch da issue.
