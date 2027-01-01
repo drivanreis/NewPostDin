@@ -324,7 +324,7 @@ def test_secret_masking_filter_httpx_url() -> None:
     assert "123456...nXYZ" in rendered
 
 
-def test_layout_painel_limpo_e_5_abas() -> None:
+def test_layout_painel_limpo_e_abas() -> None:
     html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
     app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
@@ -349,8 +349,43 @@ def test_layout_painel_limpo_e_5_abas() -> None:
         "flex-shrink: 0;",
     ):
         assert prop in brand_logo_block
-    for tab_label in ("Painel", "Chaves (.env)", "Fontes e Filtros", "Decidir Depois", "Tom Editorial"):
+    for tab_label in (
+        "Painel",
+        "Integrações &amp; Chaves",
+        "Redes Sociais",
+        "Fontes &amp; Filtros",
+        "Decidir Depois",
+        "Histórico",
+        "Tom Editorial",
+    ):
         assert tab_label in html
+
+
+def test_panel_navigation_groups_tabs_keyboard_and_history() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'aria-labelledby="tab-group-operation">' in html
+    assert 'id="tab-group-operation">Operação</h2>' in html
+    assert 'aria-labelledby="tab-group-settings">' in html
+    assert 'id="tab-group-settings">Configurações</h2>' in html
+    operation_group = html.split('id="tab-group-operation">', 1)[1].split("</section>", 1)[0]
+    settings_group = html.split('id="tab-group-settings">', 1)[1].split("</section>", 1)[0]
+    assert all(f'data-tab="{tab}"' in operation_group for tab in ("painel", "decidir", "historico"))
+    assert all(f'data-tab="{tab}"' in settings_group for tab in ("chaves", "redes", "fontes", "editorial"))
+    for tab in ("painel", "decidir", "historico", "chaves", "redes", "fontes", "editorial"):
+        assert f'data-tab="{tab}" role="tab" aria-controls="tab-{tab}"' in html
+        assert f'id="tab-{tab}" class="tab-panel' in html
+
+    assert 'aria-selected="true" tabindex="0">Painel</button>' in html
+    assert 'aria-labelledby="tab-button-historico" tabindex="0" hidden' in html
+    for key in ("ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"):
+        assert f'event.key === "{key}"' in app_js
+    assert 'tabButton.setAttribute("aria-selected", String(active))' in app_js
+    assert "panel.hidden = !active" in app_js
+    assert 'group.classList.toggle("active", group.contains(button))' in app_js
+    assert "if (moveFocus) button.focus()" in app_js
+    assert 'panelTabs.find((tabButton) => tabButton.dataset.tab === button.dataset.tab)' in app_js
 
 
 def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() -> None:
