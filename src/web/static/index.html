@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NewPostDin — Painel Editorial Local</title>
   <link rel="icon" type="image/jpeg" href="/static/logo.jpg" />
-  <link rel="stylesheet" href="/static/styles.css?v=2" />
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
 </head>
 <body>
   <header class="topbar">
@@ -21,24 +21,72 @@
         <span class="host-pill" title="Servidor vinculado exclusivamente ao loopback local">127.0.0.1:8000</span>
       </div>
     </div>
-    <nav class="tabs" role="tablist" aria-label="Seções do painel">
-      <button class="tab-btn active" data-tab="painel" role="tab" aria-selected="true">Painel</button>
-      <button class="tab-btn" data-tab="chaves" role="tab" aria-selected="false">Chaves (.env)</button>
-      <button class="tab-btn" data-tab="redes" role="tab" aria-selected="false">Redes Sociais</button>
-      <button class="tab-btn" data-tab="fontes" role="tab" aria-selected="false">Fontes e Filtros</button>
-      <button class="tab-btn" data-tab="decidir" role="tab" aria-selected="false">
-        Decidir Depois <span class="tab-count hidden" id="badge-deferred-count">0</span>
-      </button>
-      <button class="tab-btn" data-tab="editorial" role="tab" aria-selected="false">Tom Editorial</button>
-    </nav>
   </header>
 
-  <main class="container">
+  <div class="workspace-layout">
+    <nav class="tabs" role="tablist" aria-label="Seções do painel" aria-orientation="vertical">
+      <section class="tab-group active" role="group" aria-labelledby="tab-group-operation">
+        <h2 class="tab-group-label" id="tab-group-operation">Operação</h2>
+        <div class="tab-group-items">
+          <button type="button" id="tab-button-painel" class="tab-btn active" data-tab="painel" role="tab" aria-controls="tab-painel" aria-selected="true" tabindex="0">Painel</button>
+          <button type="button" id="tab-button-decidir" class="tab-btn" data-tab="decidir" role="tab" aria-controls="tab-decidir" aria-selected="false" tabindex="-1">
+            Decidir Depois <span class="tab-count hidden" id="badge-deferred-count">0</span>
+          </button>
+          <button type="button" id="tab-button-historico" class="tab-btn" data-tab="historico" role="tab" aria-controls="tab-historico" aria-selected="false" tabindex="-1">Histórico</button>
+        </div>
+      </section>
+      <section class="tab-group" role="group" aria-labelledby="tab-group-settings">
+        <h2 class="tab-group-label" id="tab-group-settings">Configurações</h2>
+        <div class="tab-group-items">
+          <button type="button" id="tab-button-chaves" class="tab-btn" data-tab="chaves" role="tab" aria-controls="tab-chaves" aria-selected="false" tabindex="-1">Integrações &amp; Chaves</button>
+          <button type="button" id="tab-button-redes" class="tab-btn" data-tab="redes" role="tab" aria-controls="tab-redes" aria-selected="false" tabindex="-1">Redes Sociais</button>
+          <button type="button" id="tab-button-fontes" class="tab-btn" data-tab="fontes" role="tab" aria-controls="tab-fontes" aria-selected="false" tabindex="-1">Fontes &amp; Filtros</button>
+          <button type="button" id="tab-button-editorial" class="tab-btn" data-tab="editorial" role="tab" aria-controls="tab-editorial" aria-selected="false" tabindex="-1">Tom Editorial</button>
+        </div>
+      </section>
+    </nav>
+
+    <main class="container">
     <div id="toast-area" class="toast-area" aria-live="polite"></div>
     <div id="action-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></div>
 
     <!-- ABA 1: PAINEL -->
-    <section id="tab-painel" class="tab-panel active" role="tabpanel">
+    <section id="tab-painel" class="tab-panel active" role="tabpanel" aria-labelledby="tab-button-painel" tabindex="0">
+      <article class="card integration-summary" aria-labelledby="integration-summary-title">
+        <div class="card-head">
+          <div>
+            <h2 id="integration-summary-title">Integrações</h2>
+            <p class="muted">Acesse as configurações de cada serviço.</p>
+          </div>
+        </div>
+        <nav class="integration-shortcuts" aria-label="Configurações de integrações">
+          <button type="button" class="integration-shortcut" data-tab="chaves" aria-label="Abrir configuração de Gemini">
+            <span class="integration-name">Gemini</span><span class="integration-section">Chaves (.env)</span>
+            <span class="integration-state is-unknown" id="integration-status-gemini">Não verificado</span>
+          </button>
+          <button type="button" class="integration-shortcut" data-tab="chaves" aria-label="Abrir configuração de Telegram">
+            <span class="integration-name">Telegram</span><span class="integration-section">Chaves (.env)</span>
+            <span class="integration-state is-unknown" id="integration-status-telegram">Não verificado</span>
+          </button>
+          <button type="button" class="integration-shortcut" data-tab="redes" aria-label="Abrir configuração de LinkedIn">
+            <span class="integration-name">LinkedIn</span><span class="integration-section">Redes Sociais</span>
+            <span class="integration-state is-unknown" id="integration-status-linkedin">Estado desconhecido</span>
+          </button>
+          <button type="button" class="integration-shortcut" data-tab="redes" aria-label="Abrir configuração de Bluesky">
+            <span class="integration-name">Bluesky</span><span class="integration-section">Redes Sociais</span>
+            <span class="integration-state is-unknown" id="integration-status-bluesky">Estado desconhecido</span>
+          </button>
+          <button type="button" class="integration-shortcut" data-tab="redes" aria-label="Abrir configuração de Dev.to">
+            <span class="integration-name">Dev.to</span><span class="integration-section">Redes Sociais</span>
+            <span class="integration-state is-unknown" id="integration-status-devto">Não verificado</span>
+          </button>
+          <button type="button" class="integration-shortcut" data-tab="redes" aria-label="Abrir configuração de X">
+            <span class="integration-name">X</span><span class="integration-section">Redes Sociais</span>
+            <span class="integration-state is-unknown" id="integration-status-x">Estado desconhecido</span>
+          </button>
+        </nav>
+      </article>
+
       <div class="section-header">
         <div>
           <h2>Modos de Execução</h2>
@@ -110,6 +158,10 @@
         </div>
       </article>
 
+    </section>
+
+    <!-- ABA 2: HISTÓRICO -->
+    <section id="tab-historico" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-historico" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -157,8 +209,8 @@
       </article>
     </section>
 
-    <!-- ABA 2: CHAVES (.env) -->
-    <section id="tab-chaves" class="tab-panel" role="tabpanel">
+    <!-- ABA 3: CHAVES (.env) -->
+    <section id="tab-chaves" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-chaves" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -206,7 +258,7 @@
       </article>
     </section>
 
-    <section id="tab-redes" class="tab-panel" role="tabpanel">
+    <section id="tab-redes" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-redes" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -236,7 +288,7 @@
     </section>
 
     <!-- ABA 3: FONTES E FILTROS -->
-    <section id="tab-fontes" class="tab-panel" role="tabpanel">
+    <section id="tab-fontes" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-fontes" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -347,7 +399,7 @@
     </section>
 
     <!-- ABA 4: DECIDIR DEPOIS -->
-    <section id="tab-decidir" class="tab-panel" role="tabpanel">
+    <section id="tab-decidir" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-decidir" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -365,7 +417,7 @@
     </section>
 
     <!-- ABA 5: TOM EDITORIAL -->
-    <section id="tab-editorial" class="tab-panel" role="tabpanel">
+    <section id="tab-editorial" class="tab-panel" role="tabpanel" aria-labelledby="tab-button-editorial" tabindex="0" hidden>
       <article class="card">
         <div class="card-head">
           <div>
@@ -388,7 +440,8 @@
         </div>
       </article>
     </section>
-  </main>
+    </main>
+  </div>
 
   <div id="confirm-modal" class="modal hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description" aria-hidden="true">
     <div class="modal-backdrop" id="confirm-backdrop"></div>

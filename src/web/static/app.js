@@ -149,20 +149,56 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==================== NAVEGAÇÃO POR ABAS ==================== */
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const tab = btn.dataset.tab;
-    document.querySelectorAll(".tab-btn").forEach((b) => {
-      const active = b.dataset.tab === tab;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", active ? "true" : "false");
+const panelTabs = Array.from(document.querySelectorAll(".tab-btn"));
+const tabPanels = Array.from(document.querySelectorAll(".tab-panel"));
+
+function activatePanelTab(button, moveFocus = false) {
+  const selectedTab = button.dataset.tab;
+  panelTabs.forEach((tabButton) => {
+    const active = tabButton === button;
+    tabButton.classList.toggle("active", active);
+    tabButton.setAttribute("aria-selected", String(active));
+    tabButton.tabIndex = active ? 0 : -1;
+  });
+  tabPanels.forEach((panel) => {
+    const active = panel.id === `tab-${selectedTab}`;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
+  });
+  document.querySelectorAll(".tab-group").forEach((group) => {
+    group.classList.toggle("active", group.contains(button));
+  });
+  if (moveFocus) button.focus();
+  if (selectedTab === "decidir") loadDeferred();
+}
+
+document.querySelectorAll(".tab-btn, .integration-shortcut").forEach((button) => {
+  if (button.classList.contains("integration-shortcut")) {
+    button.addEventListener("click", () => {
+      const targetTab = panelTabs.find((tabButton) => tabButton.dataset.tab === button.dataset.tab);
+      if (targetTab) activatePanelTab(targetTab);
     });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `tab-${tab}`);
-    });
-    if (tab === "decidir") {
-      loadDeferred();
+    return;
+  }
+
+  const index = panelTabs.indexOf(button);
+  button.addEventListener("click", () => activatePanelTab(button));
+  button.addEventListener("keydown", (event) => {
+    let nextIndex = index;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIndex = (index + 1) % panelTabs.length;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + panelTabs.length) % panelTabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = panelTabs.length - 1;
+    } else {
+      return;
     }
+
+    event.preventDefault();
+    activatePanelTab(panelTabs[nextIndex], true);
   });
 });
 
@@ -614,9 +650,22 @@ document.getElementById("form-social-env").addEventListener("submit", (e) => sav
 
 const SOCIAL_LABELS = { linkedin: "LinkedIn", bluesky: "Bluesky", devto: "Dev.to", x: "X" };
 
+function setIntegrationPauseState(network, paused) {
+  const status = document.getElementById(`integration-status-${network}`);
+  if (!status) return;
+  const known = typeof paused === "boolean";
+  status.textContent = known ? (paused ? "Pausado" : "Ativo") : "Estado desconhecido";
+  status.classList.toggle("is-paused", known && paused);
+  status.classList.toggle("is-active", known && !paused);
+  status.classList.toggle("is-unknown", !known);
+}
+
 async function loadSocialNetworkControls() {
   try {
     const states = await apiJson("/api/social-networks");
+    for (const network of ["linkedin", "bluesky", "x"]) {
+      setIntegrationPauseState(network, states?.[network]?.paused);
+    }
     const container = document.getElementById("social-network-controls");
     container.innerHTML = "";
     for (const [network, label] of Object.entries(SOCIAL_LABELS)) {
@@ -639,6 +688,7 @@ async function loadSocialNetworkControls() {
           });
           toggle.checked = res.paused;
           detail.textContent = res.paused ? "Publicações bloqueadas" : "Publicação habilitada";
+          setIntegrationPauseState(network, res.paused);
           showToast(`${label}: ${res.paused ? "pausado" : "retomado"}.`, "ok");
         } catch (err) {
           toggle.checked = !toggle.checked;
@@ -701,6 +751,36 @@ async function discoverTelegramChat() {
   }
 }
 
+function integrationTestIndicatorStatus(result) {
+  if (!result || typeof result.ok !== "boolean") {
+    return { label: "Não verificado", className: "is-unknown" };
+  }
+  return result.ok
+    ? { label: "Teste aprovado", className: "is-success" }
+    : { label: "Falha no teste", className: "is-error" };
+}
+
+function updateIntegrationTestIndicator(service, result) {
+  const indicator = document.getElementById(`integration-status-${service}`);
+  if (!indicator) return;
+  const status = integrationTestIndicatorStatus(result);
+  indicator.textContent = status.label;
+  indicator.classList.remove("is-unknown", "is-success", "is-error");
+  indicator.classList.add(status.className);
+}
+
+function updateGeminiTestIndicator(result) {
+  updateIntegrationTestIndicator("gemini", result);
+}
+
+function updateTelegramTestIndicator(result) {
+  updateIntegrationTestIndicator("telegram", result);
+}
+
+function updateDevtoTestIndicator(result) {
+  updateIntegrationTestIndicator("devto", result);
+}
+
 async function runSingleApiTest(service) {
   const endpoints = {
     gemini: "/api/test/gemini",
@@ -750,10 +830,16 @@ async function runSingleApiTest(service) {
       p.textContent = res.details || "";
       resultBox.append(badge, p);
     }
+    if (service === "gemini") updateGeminiTestIndicator(res);
+    if (service === "telegram") updateTelegramTestIndicator(res);
+    if (service === "devto") updateDevtoTestIndicator(res);
     await pollLogsOnce();
     return res;
   } catch (err) {
     if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
+    if (service === "gemini") updateGeminiTestIndicator(null);
+    if (service === "telegram") updateTelegramTestIndicator(null);
+    if (service === "devto") updateDevtoTestIndicator(null);
     return { ok: false };
   } finally {
     if (testBtn) testBtn.disabled = false;

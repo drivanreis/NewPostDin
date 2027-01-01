@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import json
+import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -323,7 +324,7 @@ def test_secret_masking_filter_httpx_url() -> None:
     assert "123456...nXYZ" in rendered
 
 
-def test_layout_painel_limpo_e_5_abas() -> None:
+def test_layout_painel_limpo_e_abas() -> None:
     html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
     app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
@@ -348,8 +349,51 @@ def test_layout_painel_limpo_e_5_abas() -> None:
         "flex-shrink: 0;",
     ):
         assert prop in brand_logo_block
-    for tab_label in ("Painel", "Chaves (.env)", "Fontes e Filtros", "Decidir Depois", "Tom Editorial"):
+    for tab_label in (
+        "Painel",
+        "Integrações &amp; Chaves",
+        "Redes Sociais",
+        "Fontes &amp; Filtros",
+        "Decidir Depois",
+        "Histórico",
+        "Tom Editorial",
+    ):
         assert tab_label in html
+
+
+def test_panel_navigation_groups_tabs_keyboard_and_history() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    assert 'aria-labelledby="tab-group-operation">' in html
+    assert 'id="tab-group-operation">Operação</h2>' in html
+    assert 'aria-labelledby="tab-group-settings">' in html
+    assert 'id="tab-group-settings">Configurações</h2>' in html
+    operation_group = html.split('id="tab-group-operation">', 1)[1].split("</section>", 1)[0]
+    settings_group = html.split('id="tab-group-settings">', 1)[1].split("</section>", 1)[0]
+    assert all(f'data-tab="{tab}"' in operation_group for tab in ("painel", "decidir", "historico"))
+    assert all(f'data-tab="{tab}"' in settings_group for tab in ("chaves", "redes", "fontes", "editorial"))
+    for tab in ("painel", "decidir", "historico", "chaves", "redes", "fontes", "editorial"):
+        assert f'data-tab="{tab}" role="tab" aria-controls="tab-{tab}"' in html
+        assert f'id="tab-{tab}" class="tab-panel' in html
+
+    assert 'aria-selected="true" tabindex="0">Painel</button>' in html
+    assert 'aria-labelledby="tab-button-historico" tabindex="0" hidden' in html
+    for key in ("ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Home", "End"):
+        assert f'event.key === "{key}"' in app_js
+    assert 'tabButton.setAttribute("aria-selected", String(active))' in app_js
+    assert "panel.hidden = !active" in app_js
+    assert 'group.classList.toggle("active", group.contains(button))' in app_js
+    assert "if (moveFocus) button.focus()" in app_js
+    assert 'panelTabs.find((tabButton) => tabButton.dataset.tab === button.dataset.tab)' in app_js
+    assert ".workspace-layout" in css
+    assert ".tab-group.active" in css
+    assert '.tab-btn[aria-selected="true"]' in css
+    assert ".tab-btn:focus-visible" in css
+    assert ".tab-panel[hidden]" in css
+    assert "@media (max-width: 900px)" in css
+    assert "@media (max-width: 520px)" in css
 
 
 def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() -> None:
@@ -370,6 +414,115 @@ def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() ->
     assert 'button.removeAttribute("aria-busy")' in app_js
     assert ".button-spinner" in css
     assert ".btn:focus-visible" in css
+
+
+def test_resumo_de_integracoes_no_painel_tem_atalhos_de_configuracao() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+
+    panel = html.split('<section id="tab-painel"', 1)[1].split("</section>", 1)[0]
+    assert 'aria-label="Configurações de integrações"' in panel
+    for name in ("Gemini", "Telegram", "LinkedIn", "Bluesky", "Dev.to", "X"):
+        assert f">{name}</span>" in panel
+    assert panel.count('data-tab="chaves"') == 2
+    assert panel.count('data-tab="redes"') == 4
+    for network in ("linkedin", "bluesky", "x"):
+        assert f'id="integration-status-{network}"' in panel
+        assert 'class="integration-state is-unknown"' in panel
+    assert 'querySelectorAll(".tab-btn, .integration-shortcut")' in app_js
+    assert 'typeof paused === "boolean"' in app_js
+    assert '"Estado desconhecido"' in app_js
+    assert 'setIntegrationPauseState(network, states?.[network]?.paused)' in app_js
+    assert 'setIntegrationPauseState(network, res.paused)' in app_js
+    assert ".integration-shortcuts" in css
+    assert "@media (max-width: 620px)" in css
+
+
+def test_indicador_gemini_reflete_resultado_simulado_sem_promover_resposta_invalida() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="integration-status-gemini">Não verificado</span>' in html
+    start = app_js.index("function integrationTestIndicatorStatus(result) {")
+    end = app_js.index("\n}\n", start) + 2
+    helper = app_js[start:end]
+    script = helper + """
+const results = [
+  integrationTestIndicatorStatus(null),
+  integrationTestIndicatorStatus({}),
+  integrationTestIndicatorStatus({ok: true}),
+  integrationTestIndicatorStatus({ok: false}),
+  integrationTestIndicatorStatus({ok: "true"}),
+];
+process.stdout.write(JSON.stringify(results));
+"""
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(completed.stdout) == [
+        {"label": "Não verificado", "className": "is-unknown"},
+        {"label": "Não verificado", "className": "is-unknown"},
+        {"label": "Teste aprovado", "className": "is-success"},
+        {"label": "Falha no teste", "className": "is-error"},
+        {"label": "Não verificado", "className": "is-unknown"},
+    ]
+    assert 'if (service === "gemini") updateGeminiTestIndicator(res)' in app_js
+    assert 'if (service === "gemini") updateGeminiTestIndicator(null)' in app_js
+
+
+def test_indicador_telegram_reflete_resultado_manual_simulado() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="integration-status-telegram">Não verificado</span>' in html
+    start = app_js.index("function integrationTestIndicatorStatus(result) {")
+    end = app_js.index("\n}\n", start) + 2
+    script = app_js[start:end] + """
+const results = [
+  integrationTestIndicatorStatus({ok: true}),
+  integrationTestIndicatorStatus({ok: false}),
+  integrationTestIndicatorStatus(null),
+  integrationTestIndicatorStatus({ok: 1}),
+];
+process.stdout.write(JSON.stringify(results));
+"""
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(completed.stdout) == [
+        {"label": "Teste aprovado", "className": "is-success"},
+        {"label": "Falha no teste", "className": "is-error"},
+        {"label": "Não verificado", "className": "is-unknown"},
+        {"label": "Não verificado", "className": "is-unknown"},
+    ]
+    assert 'if (service === "telegram") updateTelegramTestIndicator(res)' in app_js
+    assert 'if (service === "telegram") updateTelegramTestIndicator(null)' in app_js
+    assert 'updateIntegrationTestIndicator("telegram", result)' in app_js
+
+
+def test_indicador_devto_reflete_resultado_manual_simulado() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="integration-status-devto">Não verificado</span>' in html
+    start = app_js.index("function integrationTestIndicatorStatus(result) {")
+    end = app_js.index("\n}\n", start) + 2
+    script = app_js[start:end] + """
+const results = [
+  integrationTestIndicatorStatus({ok: true}),
+  integrationTestIndicatorStatus({ok: false}),
+  integrationTestIndicatorStatus(null),
+  integrationTestIndicatorStatus({ok: "false"}),
+];
+process.stdout.write(JSON.stringify(results));
+"""
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(completed.stdout) == [
+        {"label": "Teste aprovado", "className": "is-success"},
+        {"label": "Falha no teste", "className": "is-error"},
+        {"label": "Não verificado", "className": "is-unknown"},
+        {"label": "Não verificado", "className": "is-unknown"},
+    ]
+    assert 'if (service === "devto") updateDevtoTestIndicator(res)' in app_js
+    assert 'if (service === "devto") updateDevtoTestIndicator(null)' in app_js
+    assert 'updateIntegrationTestIndicator("devto", result)' in app_js
 
 
 def test_modo_simulacao_zero_efeitos_colaterais(tmp_path: Path, monkeypatch) -> None:
