@@ -1,17 +1,46 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 from pathlib import Path
+import socket
 
 import pytest
 from fastapi.testclient import TestClient
 
 from src.db.database import Database
-from src.web.app import app
-from src.web.services import get_social_network_states, set_social_network_paused
+
+
+def _guard_local_connection(sock, address, real_connect):
+    if sock.family == socket.AF_UNIX:
+        return real_connect(sock, address)
+    host = address[0] if isinstance(address, tuple) else ""
+    try:
+        is_loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = False
+    if not is_loopback:
+        raise AssertionError(f"external connection blocked by test guard: {host}")
+    return real_connect(sock, address)
+
+
+def test_outbound_guard_rejects_external_connection_before_socket_call() -> None:
+    class FakeSocket:
+        family = socket.AF_INET
+
+    calls = []
+
+    def real_connect(_sock, _address):
+        calls.append("connected")
+
+    with pytest.raises(AssertionError, match="external connection blocked"):
+        _guard_local_connection(FakeSocket(), ("203.0.113.9", 443), real_connect)
+    assert calls == []
 
 
 def test_social_pause_state_persists_and_rejects_unknown_network(tmp_path: Path) -> None:
+    from src.web.services import get_social_network_states, set_social_network_paused
+
     db = Database(tmp_path / "social.db")
     assert get_social_network_states(db)["linkedin"]["paused"] is False
     assert set_social_network_paused("linkedin", True, db) == {"paused": True}
@@ -28,7 +57,20 @@ def test_social_pause_state_persists_and_rejects_unknown_network(tmp_path: Path)
 
 
 def test_social_pause_api_returns_only_flags(tmp_path: Path, monkeypatch) -> None:
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+    monkeypatch.setattr(
+        socket.socket,
+        "connect",
+        lambda sock, address: _guard_local_connection(sock, address, real_connect),
+    )
+    monkeypatch.setattr(
+        socket.socket,
+        "connect_ex",
+        lambda sock, address: _guard_local_connection(sock, address, real_connect_ex),
+    )
     import src.web.services as services
+    from src.web.app import app
 
     db = Database(tmp_path / "api-social.db")
     monkeypatch.setattr(services, "Database", lambda: db)
@@ -48,6 +90,7 @@ def test_paused_network_callback_does_not_publish_or_remove_draft(
     network: str, tmp_path: Path, monkeypatch
 ) -> None:
     import src.review.telegram_bot as telegram
+    from src.web.services import set_social_network_paused
 
     db = Database(tmp_path / "callback-social.db")
     output_dir = tmp_path / "output"
