@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import TypeVar
 from urllib.parse import urlparse
 
-import yaml
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
@@ -42,6 +41,7 @@ from src.agent.prompts import (
     load_editorial_skill,
 )
 from src.db.database import Database
+from src.ingest.feed_config import FEEDS_PATH, load_feeds
 from src.ingest.filters import evaluate_article_filter
 from src.ingest.hacker_news import fetch_hn_stories, match_hn_story
 from src.ingest.rss_fetcher import ExtractedArticle, FetchError, extract_url, fetch_feed_with_cache
@@ -60,14 +60,7 @@ logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 STATE_DIR = Path(os.getenv("NEWPOSTDIN_STATE_DIR") or ROOT_DIR)
-FEEDS_PATH = STATE_DIR / "config" / "feeds.yaml"
 OUTPUT_DIR = STATE_DIR / "output"
-
-
-def load_feeds(feeds_path: Path = FEEDS_PATH) -> list[dict[str, str]]:
-    """Carrega feeds habilitados de `config/feeds.yaml`."""
-    data = yaml.safe_load(feeds_path.read_text(encoding="utf-8")) or {}
-    return [f for f in data.get("feeds", []) if f.get("enabled", True)]
 
 
 def step_1_ingest(
