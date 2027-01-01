@@ -364,6 +364,7 @@ def test_layout_painel_limpo_e_abas() -> None:
 def test_panel_navigation_groups_tabs_keyboard_and_history() -> None:
     html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    css = (ROOT_DIR / "src" / "web" / "static" / "styles.css").read_text(encoding="utf-8")
 
     assert 'aria-labelledby="tab-group-operation">' in html
     assert 'id="tab-group-operation">Operação</h2>' in html
@@ -386,6 +387,13 @@ def test_panel_navigation_groups_tabs_keyboard_and_history() -> None:
     assert 'group.classList.toggle("active", group.contains(button))' in app_js
     assert "if (moveFocus) button.focus()" in app_js
     assert 'panelTabs.find((tabButton) => tabButton.dataset.tab === button.dataset.tab)' in app_js
+    assert ".workspace-layout" in css
+    assert ".tab-group.active" in css
+    assert '.tab-btn[aria-selected="true"]' in css
+    assert ".tab-btn:focus-visible" in css
+    assert ".tab-panel[hidden]" in css
+    assert "@media (max-width: 900px)" in css
+    assert "@media (max-width: 520px)" in css
 
 
 def test_destructive_actions_have_accessible_confirmation_and_busy_feedback() -> None:
