@@ -525,6 +525,36 @@ process.stdout.write(JSON.stringify(results));
     assert 'updateIntegrationTestIndicator("devto", result)' in app_js
 
 
+def test_indicador_teste_linkedin_separado_do_estado_de_pausa() -> None:
+    html = (ROOT_DIR / "src" / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT_DIR / "src" / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="integration-status-linkedin">Estado desconhecido</span>' in html
+    assert 'id="integration-test-status-linkedin">Não verificado</span>' in html
+    start = app_js.index("function integrationTestIndicatorStatus(result) {")
+    end = app_js.index("\n}\n", start) + 2
+    script = app_js[start:end] + """
+const results = [
+  integrationTestIndicatorStatus({ok: true}),
+  integrationTestIndicatorStatus({ok: false}),
+  integrationTestIndicatorStatus(undefined),
+  integrationTestIndicatorStatus({ok: "true"}),
+];
+process.stdout.write(JSON.stringify(results));
+"""
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(completed.stdout) == [
+        {"label": "Teste aprovado", "className": "is-success"},
+        {"label": "Falha no teste", "className": "is-error"},
+        {"label": "Não verificado", "className": "is-unknown"},
+        {"label": "Não verificado", "className": "is-unknown"},
+    ]
+    assert 'updateIntegrationTestIndicator("linkedin", result, "integration-test-status-linkedin")' in app_js
+    assert 'if (service === "linkedin") updateLinkedInTestIndicator(res)' in app_js
+    assert 'if (service === "linkedin") updateLinkedInTestIndicator(null)' in app_js
+    assert 'setIntegrationPauseState(network, res.paused)' in app_js
+
+
 def test_modo_simulacao_zero_efeitos_colaterais(tmp_path: Path, monkeypatch) -> None:
     import src.pipeline as pipeline_mod
     from src.ingest.rss_fetcher import FeedItem, FeedResult
