@@ -760,8 +760,8 @@ function integrationTestIndicatorStatus(result) {
     : { label: "Falha no teste", className: "is-error" };
 }
 
-function updateIntegrationTestIndicator(service, result) {
-  const indicator = document.getElementById(`integration-status-${service}`);
+function updateIntegrationTestIndicator(service, result, indicatorId = `integration-status-${service}`) {
+  const indicator = document.getElementById(indicatorId);
   if (!indicator) return;
   const status = integrationTestIndicatorStatus(result);
   indicator.textContent = status.label;
@@ -775,6 +775,10 @@ function updateGeminiTestIndicator(result) {
 
 function updateTelegramTestIndicator(result) {
   updateIntegrationTestIndicator("telegram", result);
+}
+
+function updateLinkedInTestIndicator(result) {
+  updateIntegrationTestIndicator("linkedin", result, "integration-test-status-linkedin");
 }
 
 function updateDevtoTestIndicator(result) {
@@ -832,6 +836,7 @@ async function runSingleApiTest(service) {
     }
     if (service === "gemini") updateGeminiTestIndicator(res);
     if (service === "telegram") updateTelegramTestIndicator(res);
+    if (service === "linkedin") updateLinkedInTestIndicator(res);
     if (service === "devto") updateDevtoTestIndicator(res);
     await pollLogsOnce();
     return res;
@@ -839,6 +844,7 @@ async function runSingleApiTest(service) {
     if (resultBox) resultBox.textContent = `Erro: ${err.message}`;
     if (service === "gemini") updateGeminiTestIndicator(null);
     if (service === "telegram") updateTelegramTestIndicator(null);
+    if (service === "linkedin") updateLinkedInTestIndicator(null);
     if (service === "devto") updateDevtoTestIndicator(null);
     return { ok: false };
   } finally {
