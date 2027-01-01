@@ -149,20 +149,56 @@ async function apiJson(url, options = {}) {
 }
 
 /* ==================== NAVEGAÇÃO POR ABAS ==================== */
-document.querySelectorAll(".tab-btn, .integration-shortcut").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const tab = btn.dataset.tab;
-    document.querySelectorAll(".tab-btn").forEach((b) => {
-      const active = b.dataset.tab === tab;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", active ? "true" : "false");
+const panelTabs = Array.from(document.querySelectorAll(".tab-btn"));
+const tabPanels = Array.from(document.querySelectorAll(".tab-panel"));
+
+function activatePanelTab(button, moveFocus = false) {
+  const selectedTab = button.dataset.tab;
+  panelTabs.forEach((tabButton) => {
+    const active = tabButton === button;
+    tabButton.classList.toggle("active", active);
+    tabButton.setAttribute("aria-selected", String(active));
+    tabButton.tabIndex = active ? 0 : -1;
+  });
+  tabPanels.forEach((panel) => {
+    const active = panel.id === `tab-${selectedTab}`;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
+  });
+  document.querySelectorAll(".tab-group").forEach((group) => {
+    group.classList.toggle("active", group.contains(button));
+  });
+  if (moveFocus) button.focus();
+  if (selectedTab === "decidir") loadDeferred();
+}
+
+document.querySelectorAll(".tab-btn, .integration-shortcut").forEach((button) => {
+  if (button.classList.contains("integration-shortcut")) {
+    button.addEventListener("click", () => {
+      const targetTab = panelTabs.find((tabButton) => tabButton.dataset.tab === button.dataset.tab);
+      if (targetTab) activatePanelTab(targetTab);
     });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `tab-${tab}`);
-    });
-    if (tab === "decidir") {
-      loadDeferred();
+    return;
+  }
+
+  const index = panelTabs.indexOf(button);
+  button.addEventListener("click", () => activatePanelTab(button));
+  button.addEventListener("keydown", (event) => {
+    let nextIndex = index;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIndex = (index + 1) % panelTabs.length;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + panelTabs.length) % panelTabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = panelTabs.length - 1;
+    } else {
+      return;
     }
+
+    event.preventDefault();
+    activatePanelTab(panelTabs[nextIndex], true);
   });
 });
 
