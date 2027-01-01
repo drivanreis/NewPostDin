@@ -44,7 +44,8 @@ from src.db.database import Database
 from src.ingest.feed_config import FEEDS_PATH, load_feeds
 from src.ingest.filters import evaluate_article_filter
 from src.ingest.hacker_news import fetch_hn_stories, match_hn_story
-from src.ingest.rss_fetcher import ExtractedArticle, FetchError, extract_url, fetch_feed_with_cache
+from src.ingest.article_extraction import step_2_extract
+from src.ingest.rss_fetcher import ExtractedArticle, FetchError, fetch_feed_with_cache
 from src.ingest.viral_ranking import calculate_viral_score
 from src.review.telegram_bot import review_post_file, send_post_for_async_review
 from src.validators.estilo import alertas_para_pedido, detectar_generico
@@ -126,41 +127,9 @@ def step_1_ingest(
     return novos
 
 
-RSS_FALLBACK_MIN_CHARS = 200
-
-
 def is_article_relevant(titulo: str, texto: str) -> bool:
     """Filtro local (zero tokens) de relevância editorial via config/filters.yaml."""
     return evaluate_article_filter(titulo, texto).approved
-
-
-def step_2_extract(
-    article_url: str,
-    rss_title: str = "",
-    rss_summary: str = "",
-) -> ExtractedArticle:
-    """Passo 2: extrai texto limpo da URL com anti-SSRF e fallback para resumo do RSS."""
-    try:
-        return extract_url(article_url)
-    except FetchError as exc:
-        summary_clean = rss_summary.strip()
-        if len(summary_clean) >= RSS_FALLBACK_MIN_CHARS:
-            logger.warning(
-                "Falha ao baixar %s (%s). Usando texto do RSS como fallback (%d caracteres).",
-                article_url,
-                exc,
-                len(summary_clean),
-            )
-            dominio = (urlparse(article_url).hostname or "").removeprefix("www.")
-            return ExtractedArticle(
-                url=article_url,
-                final_url=article_url,
-                dominio=dominio,
-                titulo=rss_title.strip(),
-                descricao=summary_clean[:300],
-                texto=summary_clean,
-            )
-        raise
 
 
 _SchemaT = TypeVar("_SchemaT", bound=BaseModel)
