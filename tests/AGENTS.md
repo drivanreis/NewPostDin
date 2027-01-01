@@ -1,19 +1,16 @@
-# AGENTS.md - NewPostDin
+# Orientação para testes
 
-## Stack & Arquitetura
-- Backend: Python 3.11+, FastAPI, SQLite, Gemini API, Telegram Bot (polling/inline buttons).
-- Objetivo: Curadoria automatizada de notícias técnicas (Cibersegurança/TI) e publicação multi-rede.
+Os testes deste repositório ficam em `tests/` e cobrem os módulos correspondentes em `src/`. Para localizar um módulo ou símbolo, comece com `rg --files src tests` e use `rg -n "<símbolo>" src tests`; evite presumir caminhos antigos sob `app/`.
 
-## Mapa de Arquivos (Vá direto ao alvo, não faça varredura geral)
-- `app/main.py` (ou arquivo principal FastAPI/dashboard): Rotas web, validação e UI.
-- `app/database.py`: Schema SQLite, queries e persistência.
-- `app/services/rss.py`: Coleta, parsing e filtro de feeds.
-- `app/services/gemini.py`: Geração de conteúdo estruturado.
-- `app/services/telegram.py`: Envio de cards e callbacks dos botões inline.
-- `app/services/linkedin.py` (e futuros publishers): Publicação nas redes.
-- `.github/ISSUE_TEMPLATE/`: Especificações detalhadas das Issues #1 a #4.
+Alguns arquivos de teste existentes neste checkout:
+- `tests/test_aws_real_pipeline.py`: healthchecks, enfileiramento e worker do pipeline AWS simulado.
+- `tests/test_job_resilience.py`: persistência e recuperação de jobs.
+- `tests/test_lambda_handler.py`: handler Lambda, estado e sincronização.
+- `tests/test_feed_quality.py`: normalização, deduplicação e endpoints de feeds.
+- `tests/test_security_and_product.py`: segurança e comportamento do painel.
+- `tests/test_solicitar_news.py`: fluxo de solicitação de notícias.
 
-## Regras Invioláveis
-1. NUNCA sobrescrever ou resetar `config/editorial_voz.md`, `config/feeds.yaml` e `config/filters.yaml` (possuem ajustes manuais locais).
-2. NUNCA expor chaves/tokens no código ou em arquivos versionados; usar apenas `.env`.
-3. Trabalhar sempre em uma branch dedicada para a Issue solicitada.
+Execute um teste focado pelo node ID a partir da raiz do repositório: `pytest -q tests/<arquivo>.py::test_<nome>`. Para um arquivo inteiro, use `pytest -q tests/<arquivo>.py`. Confirme os nomes com `pytest --collect-only -q tests/<arquivo>.py` quando necessário; não rode a suíte completa para validar uma alteração pequena.
+
+## Coordenação de alterações
+Use uma branch e um PR por issue. Antes de iniciar, verifique PRs abertos que alterem os mesmos arquivos de teste ou de implementação. Evite PRs concorrentes sobre arquivos centrais compartilhados; combine as mudanças na branch da issue correspondente.
