@@ -194,7 +194,8 @@ def _auth_owner() -> dict[str, str] | None:
         value = json.loads(raw)
     except (TypeError, ValueError):
         return None
-    return value if isinstance(value, dict) and value.get("email") and value.get("phone") else None
+    # Keep legacy owners without a phone visible: bootstrap must not reopen for them.
+    return value if isinstance(value, dict) and value.get("email") else None
 
 
 def _password_valid(password: str) -> bool:
@@ -253,6 +254,23 @@ def _code_digest(nonce: str, code: str) -> str:
 
 def _admin_auth_required() -> bool:
     return (os.getenv("APP_REQUIRE_AUTH") or "0").strip().lower() in {"1", "true", "yes"}
+
+
+def _admin_mfa_required() -> bool:
+    return (os.getenv("APP_REQUIRE_MFA") or "0").strip().lower() in {"1", "true", "yes"}
+
+
+def _login_mfa_ui_enabled() -> bool:
+    return _admin_mfa_required() and _auth_owner() is not None
+
+
+def _mfa_configuration_error(owner: dict[str, str]) -> str | None:
+    if not (owner.get("phone") or "").strip():
+        return "O MFA está habilitado, mas a conta proprietária não tem telefone cadastrado. Atualize o telefone do proprietário antes de habilitar o MFA."
+    load_dotenv(dotenv_path=ENV_PATH, override=False)
+    if not (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip() or not (os.getenv("TELEGRAM_CHAT_ID") or "").strip():
+        return "O MFA está habilitado, mas o bot Telegram ou o chat privado não está configurado. Configure TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID para esta instalação."
+    return None
 
 
 def _valid_admin_session(request: Request) -> bool:
@@ -417,12 +435,19 @@ def _enqueue_telegram_pipeline(update_id: int) -> dict[str, Any]:
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request) -> str:
     message = request.query_params.get("message", "")
-    return _render_login_page(message)
+    return _render_login_page(message, mfa_required=_login_mfa_ui_enabled())
 
 
-def _render_login_page(message: str = "") -> str:
+def _render_login_page(message: str = "", *, mfa_required: bool | None = None) -> str:
     safe_message = (message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     message_html = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
+    if mfa_required is None:
+        mfa_required = _login_mfa_ui_enabled()
+    mfa_help = (
+        '<p class="field-help">Com o MFA habilitado, após a senha o código será enviado ao chat privado do bot Telegram configurado para esta instalação.</p>'
+        if mfa_required
+        else '<p class="field-help">A entrada usa e-mail ou telefone e senha. A verificação em duas etapas está desativada.</p>'
+    )
     return _with_password_toggle_assets(f"""<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -451,13 +476,14 @@ def _render_login_page(message: str = "") -> str:
     </section>
     <section class="auth-card" aria-labelledby="login-title">
       <h2 id="login-title">Entrar no NewPostDin</h2>
-      <p class="card-intro">Use seu e-mail ou telefone e sua senha. O código de acesso será enviado ao bot privado do Telegram.</p>
+      <p class="card-intro">Use seu e-mail ou telefone e sua senha.</p>
       {message_html}
       <form method="post" action="/login">
         <label for="username">E-mail ou telefone</label>
         <input id="username" name="username" type="text" autocomplete="username" required>
         <label for="password">Senha</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
+        {mfa_help}
         <button class="primary-button" type="submit">Entrar</button>
       </form>
       <a class="secondary-button" href="/password/recover">Recuperar senha</a>
@@ -518,6 +544,15 @@ async def login(request: Request) -> Any:
     if not hmac.compare_digest(_password_hash(supplied_password, owner["salt"]), owner["password_hash"]):
         return HTMLResponse(_render_login_page("E-mail ou senha inválidos."), status_code=401)
 
+    if not _admin_mfa_required():
+        response = RedirectResponse("/", status_code=303)
+        _set_session_cookie(response, owner["email"])
+        return response
+
+    configuration_error = _mfa_configuration_error(owner)
+    if configuration_error:
+        return HTMLResponse(_render_login_page(configuration_error, mfa_required=True), status_code=503)
+
     nonce = secrets.token_urlsafe(24)
     code = _new_code()
     pending = {"digest": _code_digest(nonce, code), "created_at": int(time.time()), "attempts": 0, "purpose": "login"}
@@ -526,7 +561,13 @@ async def login(request: Request) -> Any:
         await asyncio.to_thread(_send_auth_code, code, "entrar")
     except Exception:
         _auth_database().set_state(f"auth.challenge.{nonce}", "")
-        return HTMLResponse(_render_login_page("Não foi possível enviar o código de segurança. Tente novamente."), status_code=503)
+        return HTMLResponse(
+            _render_login_page(
+                "O MFA está habilitado, mas não foi possível acessar o chat privado do bot Telegram configurado para esta instalação. Confira a configuração e a disponibilidade do bot antes de tentar novamente.",
+                mfa_required=True,
+            ),
+            status_code=503,
+        )
     response = RedirectResponse("/login/verify", status_code=303)
     response.set_cookie(_CHALLENGE_COOKIE, f"{nonce}.{_challenge_signature('login', nonce)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
     return response
@@ -676,18 +717,17 @@ async def register(request: Request) -> Any:
     if not hmac.compare_digest(password, repeated):
         return HTMLResponse(_render_register_page("As senhas não coincidem."), status_code=400)
 
-    challenge = secrets.token_urlsafe(24)
-    code = _new_code()
     salt = secrets.token_hex(16)
-    pending = {"email": email, "phone": phone, "salt": salt, "password_hash": _password_hash(password, salt), "digest": _code_digest(challenge, code), "created_at": int(time.time()), "attempts": 0, "purpose": "enrollment"}
-    _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, json.dumps(pending))
-    try:
-        await asyncio.to_thread(_send_auth_code, code, "confirmar o cadastro")
-    except Exception:
-        _auth_database().set_state(_AUTH_PENDING_ENROLLMENT_KEY, "")
-        return HTMLResponse(_render_register_page("Não foi possível enviar o código ao bot do Telegram. Confira a configuração do bot e tente novamente."), status_code=503)
-    response = RedirectResponse("/register/verify", status_code=303)
-    response.set_cookie(_CHALLENGE_COOKIE, f"{challenge}.{_challenge_signature('enrollment', challenge)}", max_age=_AUTH_CODE_TTL_SECONDS, httponly=True, secure=True, samesite="strict", path="/")
+    owner = {
+        "email": email,
+        "phone": phone,
+        "salt": salt,
+        "password_hash": _password_hash(password, salt),
+        "password_changed_at": str(int(time.time())),
+    }
+    _auth_database().set_state(_AUTH_OWNER_KEY, json.dumps(owner))
+    response = RedirectResponse("/", status_code=303)
+    _set_session_cookie(response, owner["email"])
     return response
 
 
@@ -728,7 +768,11 @@ async def register_verify(request: Request) -> Any:
 async def login_verify_page(request: Request) -> Any:
     if _valid_challenge_cookie(request, "login", _CHALLENGE_COOKIE) is None:
         return RedirectResponse("/login", status_code=303)
-    return _render_code_page("Verificação em duas etapas", "Digite o código de acesso enviado pelo bot privado no Telegram.", "/login/verify")
+    return _render_code_page(
+        "Verificação em duas etapas",
+        "O código foi enviado ao chat privado do bot Telegram configurado para esta instalação. Digite-o para concluir o login.",
+        "/login/verify",
+    )
 
 
 @app.post("/login/verify")
@@ -767,7 +811,7 @@ def _set_session_cookie(response: Any, username: str) -> None:
 
 def _render_register_page(message: str = "") -> str:
     alert = f'<p class="auth-message" role="alert">{message}</p>' if message else ""
-    return _with_password_toggle_assets(f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. A confirmação será enviada ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e receber código no Telegram</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>""")
+    return _with_password_toggle_assets(f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. Nenhum código MFA é enviado durante o cadastro.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">Este cadastro único substitui as credenciais iniciais Admin/Admin.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Criar conta e entrar</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>""")
 
 
 def _render_recovery_page(message: str = "") -> str:
