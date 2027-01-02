@@ -12,7 +12,8 @@ from src.db.database import Database
 
 
 def _guard_local_connection(sock, address, real_connect):
-    if sock.family == socket.AF_UNIX:
+    unix_family = getattr(socket, "AF_UNIX", None)
+    if unix_family is not None and sock.family == unix_family:
         return real_connect(sock, address)
     host = address[0] if isinstance(address, tuple) else ""
     try:
@@ -142,6 +143,7 @@ def test_paused_network_callback_does_not_publish_or_remove_draft(
 
 
 def test_paused_linkedin_blocks_deferred_publication(tmp_path: Path, monkeypatch) -> None:
+    from src.web.services import set_social_network_paused
     import src.web.services as services
 
     db = Database(tmp_path / "deferred-pause.db")

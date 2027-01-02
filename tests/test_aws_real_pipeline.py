@@ -162,6 +162,7 @@ def test_lambda_worker_runs_rss_draft_and_telegram_review_to_completion(
 ) -> None:
     """Exercise the worker's real return shape after simulated RSS/Gemini/Telegram stages."""
     import src.pipeline as pipeline
+    import src.ingest.ingestion_service as ingestion_service
     import src.review.telegram_bot as telegram
     from src.agent.prompts import RascunhoIA
     from src.db.job_store import JobStore
@@ -201,7 +202,7 @@ def test_lambda_worker_runs_rss_draft_and_telegram_review_to_completion(
     )
     monkeypatch.setattr(pipeline, "run_all_healthchecks", lambda: None)
     monkeypatch.setattr(pipeline, "Database", lambda: db)
-    monkeypatch.setattr(pipeline, "fetch_feed_with_cache", lambda *_args, **_kwargs: feed_result)
+    monkeypatch.setattr(ingestion_service, "fetch_feed_with_cache", lambda *_args, **_kwargs: feed_result)
     original_ingest = pipeline.step_1_ingest
     monkeypatch.setattr(
         pipeline,
@@ -521,7 +522,7 @@ def test_lambda_sync_from_s3_restores_dotenv_and_runs_all_healthchecks(monkeypat
     """Reproduz o cenário do CloudWatch (sem /var/task/.env) com newpostdin/state/.env no S3."""
     import logging
     import src.agent.healthcheck as hc
-    import src.pipeline as pipeline_mod
+    import src.pipeline as pipeline
 
     module = importlib.import_module("src.lambda_handler")
     state_dir = tmp_path / "tmp-newpostdin"
@@ -566,7 +567,7 @@ def test_lambda_sync_from_s3_restores_dotenv_and_runs_all_healthchecks(monkeypat
     monkeypatch.setattr(hc, "_test_api_connection", lambda api_key, model=None: None)
     monkeypatch.setattr(hc, "run_telegram_healthcheck", lambda env_path=None: ("fake_bot", fake_chat))
     monkeypatch.setattr(hc, "run_linkedin_healthcheck", lambda env_path=None: ("Fake Owner", "sub-1"))
-    monkeypatch.setattr(pipeline_mod, "step_1_ingest", lambda _db: 0)
+    monkeypatch.setattr(pipeline, "step_1_ingest", lambda _db: 0)
 
     class EmptyDb:
         def __init__(self) -> None:
@@ -583,8 +584,8 @@ def test_lambda_sync_from_s3_restores_dotenv_and_runs_all_healthchecks(monkeypat
 
     fake_db = EmptyDb()
     monkeypatch.setattr(module, "Database", lambda: fake_db)
-    monkeypatch.setattr(pipeline_mod, "Database", lambda: fake_db)
-    monkeypatch.setattr(module, "run_pipeline", pipeline_mod.run_pipeline)
+    monkeypatch.setattr(pipeline, "Database", lambda: fake_db)
+    monkeypatch.setattr(module, "run_pipeline", pipeline.run_pipeline)
 
     with caplog.at_level(logging.INFO, logger=module._logger.name):
         result = module.handler({"newpostdin_worker": "run_pipeline", "update_id": 99}, None)

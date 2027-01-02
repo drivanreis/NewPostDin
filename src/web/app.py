@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import binascii
 import hashlib
 import contextlib
@@ -44,6 +45,7 @@ from src.review.telegram_bot import (
     poll_telegram_updates_once,
     process_telegram_webhook_update,
     reconcile_telegram_messages,
+    send_telegram_auth_code,
     send_telegram_message,
 )
 from src.web.services import (

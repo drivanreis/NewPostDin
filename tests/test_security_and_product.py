@@ -457,7 +457,7 @@ const results = [
 ];
 process.stdout.write(JSON.stringify(results));
 """
-    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, encoding="utf-8")
     assert json.loads(completed.stdout) == [
         {"label": "Não verificado", "className": "is-unknown"},
         {"label": "Não verificado", "className": "is-unknown"},
@@ -485,7 +485,7 @@ const results = [
 ];
 process.stdout.write(JSON.stringify(results));
 """
-    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, encoding="utf-8")
     assert json.loads(completed.stdout) == [
         {"label": "Teste aprovado", "className": "is-success"},
         {"label": "Falha no teste", "className": "is-error"},
@@ -513,7 +513,7 @@ const results = [
 ];
 process.stdout.write(JSON.stringify(results));
 """
-    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, encoding="utf-8")
     assert json.loads(completed.stdout) == [
         {"label": "Teste aprovado", "className": "is-success"},
         {"label": "Falha no teste", "className": "is-error"},
@@ -542,7 +542,7 @@ const results = [
 ];
 process.stdout.write(JSON.stringify(results));
 """
-    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    completed = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, encoding="utf-8")
     assert json.loads(completed.stdout) == [
         {"label": "Teste aprovado", "className": "is-success"},
         {"label": "Falha no teste", "className": "is-error"},
