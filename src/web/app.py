@@ -423,7 +423,7 @@ async def login_page(request: Request) -> str:
 def _render_login_page(message: str = "") -> str:
     safe_message = (message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     message_html = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
-    return f"""<!doctype html>
+    return _with_password_toggle_assets(f"""<!doctype html>
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
@@ -465,7 +465,34 @@ def _render_login_page(message: str = "") -> str:
     </section>
   </main>
 </body>
-</html>"""
+</html>""")
+
+
+def _with_password_toggle_assets(html: str) -> str:
+    """Render password fields with an accessible toggle and shared behavior."""
+    html = re.sub(
+        r'(<input\b[^>]*\btype="password"[^>]*>)',
+        lambda match: (
+            '<span class="password-field">'
+            + match.group(1)
+            + '<button class="password-toggle" type="button" data-password-toggle '
+            'aria-label="Mostrar senha" aria-pressed="false">'
+            '<svg class="password-eye" viewBox="0 0 24 24" aria-hidden="true">'
+            '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'
+            '</svg><svg class="password-eye-off" viewBox="0 0 24 24" aria-hidden="true">'
+            '<path d="m3 3 18 18M10.6 5.2A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.8M6.2 6.2C3.5 8.1 2 12 2 12s3.6 7 10 7a10 10 0 0 0 3-.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'
+            '</svg></button></span>'
+        ),
+        html,
+        flags=re.IGNORECASE,
+    )
+    html = html.replace(
+        '<link rel="stylesheet" href="/static/auth.css">',
+        '<link rel="stylesheet" href="/static/auth.css">'
+        '<link rel="stylesheet" href="/static/password-toggle.css">',
+    )
+    html = html.replace('</body>', '<script defer src="/static/password-toggle.js"></script></body>')
+    return html
 
 
 @app.post("/login")
@@ -740,7 +767,7 @@ def _set_session_cookie(response: Any, username: str) -> None:
 
 def _render_register_page(message: str = "") -> str:
     alert = f'<p class="auth-message" role="alert">{message}</p>' if message else ""
-    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. A confirmação será enviada ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e receber código no Telegram</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>"""
+    return _with_password_toggle_assets(f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Cadastrar — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Cadastro inicial</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">PRIMEIRO ACESSO</p><h1>Cadastre a conta proprietária</h1><p>Este é um cadastro único do administrador. A confirmação será enviada ao chat privado do bot NewPostDin no Telegram.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Criar conta</h2><p class="card-intro">A conta Admin/Admin será substituída após esta confirmação.</p>{alert}<form method="post" action="/register"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" required><label for="phone">Telefone (com código do país)</label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="+5511999999999" pattern="\\+[1-9][0-9]{{7,14}}" required><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Cadastrar e receber código no Telegram</button></form><p class="auth-footnote">Somente uma conta proprietária pode ser cadastrada.</p></section></main></body></html>""")
 
 
 def _render_recovery_page(message: str = "") -> str:
@@ -752,7 +779,7 @@ def _render_recovery_page(message: str = "") -> str:
 def _render_password_reset_page(message: str = "") -> str:
     safe_message = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     alert = f'<p class="auth-message" role="alert">{safe_message}</p>' if safe_message else ""
-    return f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Definir nova senha — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por Telegram</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>Defina uma nova senha</h1><p>Use o código enviado pelo bot privado NewPostDin no Telegram e escolha uma senha segura.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Nova senha</h2>{alert}<form method="post" action="/password/recover/verify"><label for="code">Código de 6 letras e números</label><input id="code" name="code" type="text" inputmode="text" pattern="[A-Za-z0-9]{{6}}" autocomplete="one-time-code" autocapitalize="characters" maxlength="6" required><label for="password">Nova senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a nova senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Salvar nova senha</button></form></section></main></body></html>"""
+    return _with_password_toggle_assets(f"""<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0f172a"><link rel="icon" href="/static/logo.jpg"><link rel="stylesheet" href="/static/auth.css"><title>Definir nova senha — NewPostDin</title></head><body><header class="site-header"><a class="brand" href="/" aria-label="NewPostDin"><img class="brand-logo" src="/static/logo.jpg" alt=""><span><strong>NewPostDin</strong><small>Curadoria RSS, redação com Gemini e revisão via Telegram</small></span></a><span class="secure-pill"><i></i>Verificação por Telegram</span></header><main class="auth-layout"><section class="auth-intro"><p class="eyebrow">SEGURANÇA</p><h1>Defina uma nova senha</h1><p>Use o código enviado pelo bot privado NewPostDin no Telegram e escolha uma senha segura.</p><div class="brand-banner"><img src="/static/logo.jpg" alt="NewPostDin"></div></section><section class="auth-card"><h2>Nova senha</h2>{alert}<form method="post" action="/password/recover/verify"><label for="code">Código de 6 letras e números</label><input id="code" name="code" type="text" inputmode="text" pattern="[A-Za-z0-9]{{6}}" autocomplete="one-time-code" autocapitalize="characters" maxlength="6" required><label for="password">Nova senha</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required><p class="field-help">Mínimo de 8 caracteres, com maiúscula, minúscula, número e um destes caracteres: ! @ # $.</p><label for="password-confirm">Confirme a nova senha</label><input id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" minlength="8" required><button class="primary-button" type="submit">Salvar nova senha</button></form></section></main></body></html>""")
 
 
 def _render_code_page(title: str, description: str, action: str, error: bool = False) -> str:
