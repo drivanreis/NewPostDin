@@ -18,7 +18,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 from google import genai
@@ -43,7 +43,7 @@ from src.agent.prompts import (
 from src.db.database import Database
 from src.ingest.feed_config import FEEDS_PATH, load_feeds
 from src.ingest.filters import evaluate_article_filter
-from src.ingest.article_extraction import step_2_extract
+from src.ingest.article_extraction import RSS_FALLBACK_MIN_CHARS, step_2_extract
 from src.ingest.rss_fetcher import ExtractedArticle, FetchError, fetch_feed_with_cache
 from src.ingest.ingestion_service import step_1_ingest
 from src.review.telegram_bot import review_post_file, send_post_for_async_review

@@ -194,6 +194,7 @@ def test_hn_matching_prefers_any_exact_url_and_keeps_meaningful_query() -> None:
 
 def test_step_one_persists_hn_signals(monkeypatch, tmp_path) -> None:
     import src.pipeline as pipeline
+    import src.ingest.ingestion_service as ingestion_service
 
     feeds_path = tmp_path / "feeds.yaml"
     feeds_path.write_text(
@@ -201,7 +202,7 @@ def test_step_one_persists_hn_signals(monkeypatch, tmp_path) -> None:
         encoding="utf-8",
     )
     monkeypatch.setattr(
-        pipeline,
+        ingestion_service,
         "fetch_feed_with_cache",
         lambda *args, **kwargs: FeedResult(
             feed_url="https://feed.example/rss.xml",
